@@ -32,7 +32,6 @@ struct Index {
   aboutToAppear(): void {
     this.destroyed = false
     this.initParticles()
-    this.startBreathe()
     setTimeout(() => { if (!this.destroyed) { this.showSplash = false } }, 400)
     setTimeout(() => { if (!this.destroyed) { this.startFlowType() } }, 600)
     // 小艺意图唤起（foreground 模式先进 Index）→ 跳转对话页消费预设
@@ -42,11 +41,30 @@ struct Index {
     }
   }
 
+  onPageShow(): void {
+    if (this.snowTimer < 0) { this.startSnow() }
+    if (this.breatheTimer < 0) { this.startBreathe() }
+  }
+
+  onPageHide(): void {
+    this.stopAnimations()
+  }
+
   aboutToDisappear(): void {
     this.destroyed = true
     if (this.flowTimer >= 0) { clearInterval(this.flowTimer) }
-    if (this.snowTimer >= 0) { clearInterval(this.snowTimer) }
-    if (this.breatheTimer >= 0) { clearInterval(this.breatheTimer) }
+    this.stopAnimations()
+  }
+
+  private stopAnimations(): void {
+    if (this.snowTimer >= 0) {
+      clearInterval(this.snowTimer)
+      this.snowTimer = -1
+    }
+    if (this.breatheTimer >= 0) {
+      clearInterval(this.breatheTimer)
+      this.breatheTimer = -1
+    }
   }
 
   initParticles(): void {
@@ -64,6 +82,9 @@ struct Index {
       list.push(p)
     }
     this.particles = list
+  }
+
+  private startSnow(): void {
     this.snowTimer = setInterval(() => {
       for (let j: number = 0; j < this.particles.length; j++) {
         const p: Particle = this.particles[j]
@@ -189,14 +210,15 @@ struct Index {
         .zIndex(-1)
 
       // Snow particles
-      ForEach(this.particles, (p: Particle) => {
+      // 粒子顺序固定，复用节点时通过状态数组读取最新位置和透明度。
+      ForEach(this.particles, (p: Particle, index: number) => {
         Circle()
           .width(p.size)
           .height(p.size)
           .fill(this.col().accent)
-          .opacity(p.opacity)
-          .position({ x: p.x + '%', y: p.y + '%' })
-      })
+          .opacity(this.particles[index].opacity)
+          .position({ x: this.particles[index].x + '%', y: this.particles[index].y + '%' })
+      }, (_p: Particle, index: number): string => index.toString())
 
       // Splash screen
       if (this.showSplash) {
