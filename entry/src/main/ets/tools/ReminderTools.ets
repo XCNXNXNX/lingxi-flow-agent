@@ -158,14 +158,13 @@ export function registerReminderTools(registry: ToolRegistry): void {
         // can never make the reminder fire late (the old minutes-diff approach did)
         const parsedMs: number = parseDateTimeToMs(datetime)
         if (parsedMs < 0) {
-          return '错误: 无法解析时间 "' + datetime + '"。请用 20:50 或 2026-08-08 20:50 格式重试。'
+          throw new Error('错误: 无法解析时间 "' + datetime + '"。请用 20:50 或 2026-08-08 20:50 格式重试。')
         }
-        minutes = Math.max(1, Math.round((parsedMs - Date.now()) / 60000))
+        if (parsedMs <= Date.now()) { throw new Error('提醒时间必须在未来') }
+        minutes = Math.max(1, Math.ceil((parsedMs - Date.now()) / 60000))
       } else {
-        minutes = parseInt(rawMinutes) || 60
-        if (minutes < 1) {
-          minutes = 1
-        }
+        minutes = Number(rawMinutes)
+        if (!Number.isFinite(minutes) || minutes < 1 || minutes > 43200) { throw new Error('请明确指定 1 至 43200 分钟的提醒时间') }
       }
       const fireAt: number = Date.now() + minutes * 60000
 
@@ -200,7 +199,7 @@ export function registerReminderTools(registry: ToolRegistry): void {
       item.fallbackTimerId = timerId
       gReminders.push(item)
       await saveReminders()
-      return '已创建提醒: ' + title + '（' + minutes + ' 分钟后提醒你）'
+      return '已创建应用内提醒: ' + title + '（' + minutes + ' 分钟后；需保持应用运行，关闭应用后不保证触发）'
     },
     '提醒服务'
   )
@@ -250,15 +249,14 @@ export function registerReminderTools(registry: ToolRegistry): void {
     SCHEMA_CANCEL_REMINDER,
     async (input: Record<string, Object>): Promise<string> => {
       const title: string = (input['title'] as string) || ''
+      if (!title.trim()) { throw new Error('提醒标题不能为空') }
+      const matches: ReminderItem[] = gReminders.filter((item: ReminderItem): boolean => item.title === title && !item.fired)
+      if (matches.length !== 1) { throw new Error('没有唯一匹配的活跃提醒，请核对标题') }
       let removed: boolean = false
       for (let i: number = 0; i < gReminders.length; i++) {
-        if (gReminders[i].title === title) {
+        if (gReminders[i].id === matches[0].id) {
           const target: ReminderItem = gReminders[i]
-          try {
-            await reminderAgentManager.cancelReminder(target.id)
-          } catch (_e) {
-            Logger.warn('ReminderTools', 'cancelReminder failed: ' + (_e as Error).message)
-          }
+          if (target.fallbackTimerId < 0) { await reminderAgentManager.cancelReminder(target.id) }
           // Cancel the in-app fallback timer as well (it would still fire otherwise)
           if (target.fallbackTimerId >= 0) {
             clearTimeout(target.fallbackTimerId)
@@ -268,14 +266,14 @@ export function registerReminderTools(registry: ToolRegistry): void {
       }
       const filtered: ReminderItem[] = []
       for (let j: number = 0; j < gReminders.length; j++) {
-        if (gReminders[j].title !== title) {
+        if (gReminders[j].id !== matches[0].id) {
           filtered.push(gReminders[j])
         }
       }
       gReminders = filtered
       await saveReminders()
       if (!removed) {
-        return '未找到提醒: ' + title
+        throw new Error('未找到提醒: ' + title)
       }
       return '已取消提醒: ' + title
     },

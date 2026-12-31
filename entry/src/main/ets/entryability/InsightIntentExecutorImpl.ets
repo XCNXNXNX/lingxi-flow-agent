@@ -1,5 +1,5 @@
 // InsightIntentExecutorImpl - 小艺意图执行器
-// JumpFunctionPage (ToolsDomain): 小艺触发"打开XX功能" → 预填灵犀对话并自动执行
+// JumpFunctionPage (ToolsDomain): 小艺触发"打开XX功能" → 预填灵犀对话，经用户确认后发送
 // 意图配置见 resources/base/profile/insight_intent.json
 import { InsightIntentExecutor } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
@@ -12,9 +12,9 @@ const INTENT_PRESET_KEY: string = 'intentPresetText'
 export default class InsightIntentExecutorImpl extends InsightIntentExecutor {
   onExecuteInUIAbilityForegroundMode(name: string, param: Record<string, Object>,
     pageLoader: window.WindowStage): insightIntent.ExecuteResult {
-    hilog.info(DOMAIN, 'InsightIntent', 'execute: %{public}s %{public}s', name, JSON.stringify(param))
+    hilog.info(DOMAIN, 'InsightIntent', 'execute: %{public}s', name)
 
-    // 把意图参数翻译成灵犀的预设提示词，页面 aboutToAppear 时消费并自动执行
+    // 把意图参数翻译成灵犀的预设提示词，页面 aboutToAppear 时消费并等待用户确认
     let preset: string = ''
     if (name === 'JumpFunctionPage') {
       const pageId: string = (param['pageId'] as string) || ''
@@ -26,7 +26,7 @@ export default class InsightIntentExecutorImpl extends InsightIntentExecutor {
       preset = '你好，小艺让我来找你帮忙'
     }
     AppStorage.setOrCreate<string>(INTENT_PRESET_KEY, preset)
-    hilog.info(DOMAIN, 'InsightIntent', 'preset: %{public}s', preset)
+    hilog.info(DOMAIN, 'InsightIntent', 'preset prepared')
 
     const res: insightIntent.ExecuteResult = { code: 0, result: {} }
     return res

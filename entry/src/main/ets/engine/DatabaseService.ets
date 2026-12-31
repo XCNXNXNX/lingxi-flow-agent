@@ -262,7 +262,7 @@ export class DatabaseService {
     const now: string = new Date().toISOString()
     const newStatus: string = nextRun === null ? 'completed' : 'active'
     await this.rdbStore!.executeSql(
-      'UPDATE scheduled_tasks SET next_run = ?, last_run = ?, last_result = ?, status = ? WHERE id = ?',
+      "UPDATE scheduled_tasks SET next_run = ?, last_run = ?, last_result = ?, status = ? WHERE id = ? AND status = 'active'",
       [nextRun, now, lastResult, newStatus, id]
     )
   }
@@ -289,24 +289,58 @@ export class DatabaseService {
   }
 
   async getLatestWorkflowRun(): Promise<WorkflowRun | null> {
+    const list: WorkflowRun[] = await this.getWorkflowRuns(1)
+    return list.length > 0 ? list[0] : null
+  }
+
+  async getWorkflowRuns(limit: number = 100): Promise<WorkflowRun[]> {
     const resultSet: relationalStore.ResultSet = await this.rdbStore!.querySql(
-      'SELECT id, goal, status, steps_json, result, chat_id, created_at, updated_at FROM workflow_runs ORDER BY updated_at DESC LIMIT 1'
+      'SELECT id, goal, status, steps_json, result, chat_id, created_at, updated_at FROM workflow_runs ORDER BY updated_at DESC LIMIT ?',
+      [Math.max(1, Math.min(limit, 200))]
     )
-    let run: WorkflowRun | null = null
-    if (resultSet.goToNextRow()) {
-      run = {
+    const runs: WorkflowRun[] = []
+    while (resultSet.goToNextRow()) {
+      const run: WorkflowRun = {
         id: resultSet.getString(resultSet.getColumnIndex('id')),
         goal: resultSet.getString(resultSet.getColumnIndex('goal')),
-        status: resultSet.getString(resultSet.getColumnIndex('status')) as ('running' | 'done' | 'error'),
+        status: resultSet.getString(resultSet.getColumnIndex('status')) as ('running' | 'done' | 'error' | 'partial' | 'stopped'),
         stepsJson: resultSet.getString(resultSet.getColumnIndex('steps_json')),
         result: resultSet.getString(resultSet.getColumnIndex('result')),
         chatId: resultSet.getString(resultSet.getColumnIndex('chat_id')),
         createdAt: resultSet.getString(resultSet.getColumnIndex('created_at')),
         updatedAt: resultSet.getString(resultSet.getColumnIndex('updated_at'))
       }
+      runs.push(run)
     }
     resultSet.close()
-    return run
+    return runs
+  }
+
+  async getTaskLogs(taskId: string): Promise<TaskRunLog[]> {
+    const rs: relationalStore.ResultSet = await this.rdbStore!.querySql(
+      'SELECT * FROM task_run_logs WHERE task_id = ? ORDER BY run_at DESC LIMIT 50', [taskId])
+    const logs: TaskRunLog[] = []
+    while (rs.goToNextRow()) {
+      logs.push({ taskId: taskId, runAt: rs.getString(rs.getColumnIndex('run_at')),
+        durationMs: rs.getLong(rs.getColumnIndex('duration_ms')),
+        status: rs.getString(rs.getColumnIndex('status')) as ('success' | 'error'),
+        result: rs.isColumnNull(rs.getColumnIndex('result')) ? null : rs.getString(rs.getColumnIndex('result')),
+        error: rs.isColumnNull(rs.getColumnIndex('error')) ? null : rs.getString(rs.getColumnIndex('error')) })
+    }
+    rs.close()
+    return logs
+  }
+
+  async resumeTask(id: string): Promise<void> {
+    await this.rdbStore!.executeSql(
+      "UPDATE scheduled_tasks SET status = 'active', next_run = ? WHERE id = ? AND status = 'paused'",
+      [new Date().toISOString(), id])
+  }
+
+  async pauseFailedTask(id: string, lastResult: string): Promise<void> {
+    await this.rdbStore!.executeSql(
+      "UPDATE scheduled_tasks SET status = 'paused', last_run = ?, last_result = ? WHERE id = ? AND status = 'active'",
+      [new Date().toISOString(), lastResult, id])
   }
 
   // --- KV Store ---
@@ -352,7 +386,7 @@ export class DatabaseService {
       nextRun: resultSet.isColumnNull(nextRunIdx) ? null : resultSet.getString(nextRunIdx),
       lastRun: resultSet.isColumnNull(lastRunIdx) ? null : resultSet.getString(lastRunIdx),
       lastResult: resultSet.isColumnNull(lastResultIdx) ? null : resultSet.getString(lastResultIdx),
-      status: resultSet.getString(statusIdx) as ('active' | 'paused' | 'completed'),
+      status: resultSet.getString(statusIdx) as ('active' | 'paused' | 'completed' | 'cancelled'),
       createdAt: resultSet.getString(createdAtIdx)
     }
   }

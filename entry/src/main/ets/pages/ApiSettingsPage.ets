@@ -4,7 +4,9 @@
 import { router, promptAction } from '@kit.ArkUI'
 import { ThemeStyle, ThemeColors, getThemeColors } from '../utils/ThemeService'
 import { configService, PROVIDER_PRESETS } from '../services/ConfigService'
-import { ApiProfile, ProviderPreset } from '../model/Types'
+import { ApiClient } from '../services/ApiClient'
+import { normalizeModelEndpoint } from '../services/EndpointPolicy'
+import { ApiConfig, ApiResponse, ApiProfile, ProviderPreset } from '../model/Types'
 
 @Entry
 @Component
@@ -24,6 +26,9 @@ struct ApiSettingsPage {
   @State mcpSaved: boolean = false
   @State fastMode: boolean = false
   @State nonStreamMode: boolean = false
+  @State modelOptions: string[] = []
+  @State channelStatus: string = ''
+  @State channelBusy: boolean = false
 
   private col(): ThemeColors {
     return getThemeColors(this.currentTheme)
@@ -78,7 +83,10 @@ struct ApiSettingsPage {
 
   async saveProfile(): Promise<void> {
     const name: string = this.formName.trim()
-    const baseUrl: string = this.formBaseUrl.trim()
+    let baseUrl: string = ''
+    try { baseUrl = normalizeModelEndpoint(this.formBaseUrl) } catch (e) {
+      promptAction.showToast({ message: (e as Error).message }); return
+    }
     if (baseUrl.length === 0) {
       promptAction.showToast({ message: '请填写 API 地址（或选择上方服务商预设）', duration: 2000 })
       return
@@ -95,10 +103,10 @@ struct ApiSettingsPage {
       baseUrl: baseUrl,
       apiKey: this.formApiKey.trim(),
       model: this.formModel.trim().length > 0 ? this.formModel.trim() : 'deepseek-chat',
-      maxTokens: 8192,
-      temperature: 0.7,
+      maxTokens: existing ? existing.maxTokens : 8192,
+      temperature: existing ? existing.temperature : 0.7,
       embedKey: this.formEmbedKey.trim(),
-      embedUrl: ''
+      embedUrl: existing ? existing.embedUrl : ''
     }
     await configService.saveProfile(profile)
     await this.reload()
@@ -121,7 +129,7 @@ struct ApiSettingsPage {
     await configService.setActiveProfileId(id)
     await this.reload()
     const p: ApiProfile | null = this.findProfile(id)
-    promptAction.showToast({ message: '已切换：' + (p ? p.name : '') + '（新对话生效）', duration: 2000 })
+    promptAction.showToast({ message: '已切换：' + (p ? p.name : '') + '（下一次发送生效）', duration: 2000 })
   }
 
   confirmDelete(id: string): void {
@@ -155,6 +163,33 @@ struct ApiSettingsPage {
     this.mcpSaved = true
     promptAction.showToast({ message: 'MCP 地址已保存，重启后生效', duration: 2000 })
     setTimeout(() => { this.mcpSaved = false }, 2000)
+  }
+
+  async inspectChannel(testChat: boolean): Promise<void> {
+    if (this.channelBusy) { return }
+    this.channelBusy = true
+    this.channelStatus = '连接中…'
+    this.modelOptions = []
+    try {
+      const cfg: ApiConfig = { apiKey: this.formApiKey.trim(),
+        baseUrl: normalizeModelEndpoint(this.formBaseUrl), model: this.formModel.trim(),
+        maxTokens: 32, temperature: 0 }
+      if (!cfg.apiKey) { throw new Error('请填写 API Key') }
+      const client: ApiClient = new ApiClient(cfg)
+      if (testChat) {
+        if (!cfg.model) { throw new Error('请填写模型名') }
+        const start: number = Date.now()
+        const response: ApiResponse = await client.sendMessage([{ role: 'user', content: 'Reply with OK only.' }], [])
+        if (!response.choices[0].message.content) { throw new Error('模型未返回文本') }
+        this.channelStatus = '聊天连接成功 · ' + (Date.now() - start) + ' ms'
+      } else {
+        this.modelOptions = await client.fetchModels(cfg.baseUrl + '/models')
+        this.channelStatus = this.modelOptions.length > 0 ? '已读取 ' + this.modelOptions.length + ' 个模型' :
+          '目录为空，请手动填写模型'
+      }
+    } catch (e) {
+      this.channelStatus = '未验证 · ' + (e as Error).message
+    } finally { this.channelBusy = false }
   }
 
   @Builder
@@ -313,6 +348,30 @@ struct ApiSettingsPage {
             .borderRadius($r('app.float.radius_md'))
             .border({ width: 1, color: this.col().divider })
 
+            Text('远程通道仅使用 HTTPS；本机回环可用 HTTP。测试不会发送会话历史，聊天测试可能消耗少量额度。')
+              .fontSize(11).fontColor(this.col().textSecondary).width('100%').margin({ top: 8 })
+            Row({ space: 8 }) {
+              Button('读取模型目录').layoutWeight(1).height(40).fontSize(12)
+                .backgroundColor(this.col().surfaceVariant).fontColor(this.col().textPrimary)
+                .enabled(!this.channelBusy).onClick(() => { this.inspectChannel(false) })
+              Button('测试聊天连接').layoutWeight(1).height(40).fontSize(12)
+                .backgroundColor(this.col().badgeBg).fontColor(this.col().accent)
+                .enabled(!this.channelBusy).onClick(() => { this.inspectChannel(true) })
+            }.width('100%').margin({ top: 8 })
+            if (this.channelStatus) {
+              Text(this.channelStatus).fontSize(12).fontColor(this.col().textSecondary).width('100%')
+            }
+            if (this.modelOptions.length > 0) {
+              Scroll() {
+                Column({ space: 4 }) {
+                  ForEach(this.modelOptions, (model: string): void => {
+                    Button(model).width('100%').height(36).fontSize(11)
+                      .backgroundColor(this.col().surfaceVariant).fontColor(this.col().textPrimary)
+                      .onClick(() => { this.formModel = model; this.modelOptions = [] })
+                  })
+                }.width('100%')
+              }.width('100%').height(150)
+            }
             Button('保存到 API 库')
               .fontSize($r('app.float.font_size_body'))
               .backgroundColor(this.col().accent).fontColor('#FFFFFF')
@@ -416,14 +475,17 @@ struct ApiSettingsPage {
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .backgroundColor('rgba(59,130,246,0.1)')
                       .borderRadius($r('app.float.radius_sm'))
+                      .onClick(() => { this.switchProfile(p.id) })
                   }
 
                   Text('编辑')
                     .fontSize($r('app.float.font_size_caption')).fontColor(this.col().textSecondary)
                     .padding({ left: 8, right: 4, top: 3, bottom: 3 })
+                    .onClick(() => { this.fillForm(p) })
                   Text('删除')
                     .fontSize($r('app.float.font_size_caption')).fontColor('#DC2626')
                     .padding({ left: 4, right: 4, top: 3, bottom: 3 })
+                    .onClick(() => { this.confirmDelete(p.id) })
                 }
                 .width('100%')
                 .padding($r('app.float.spacing_md'))
@@ -431,13 +493,7 @@ struct ApiSettingsPage {
                 .borderRadius($r('app.float.radius_md'))
                 .border({ width: 1, color: p.id === this.activeId ? this.col().accent : this.col().divider })
                 .margin({ top: $r('app.float.spacing_sm') })
-                .onClick(() => {
-                  if (p.id === this.activeId) {
-                    this.fillForm(p)
-                  } else {
-                    this.switchProfile(p.id)
-                  }
-                })
+
               })
             }
           } else {

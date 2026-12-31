@@ -106,7 +106,7 @@ export interface ScheduledTask {
   nextRun: string | null
   lastRun: string | null
   lastResult: string | null
-  status: 'active' | 'paused' | 'completed'
+  status: 'active' | 'paused' | 'completed' | 'cancelled'
   createdAt: string
 }
 
@@ -124,7 +124,7 @@ export interface TaskRunLog {
 export interface WorkflowRun {
   id: string
   goal: string
-  status: 'running' | 'done' | 'error'
+  status: 'running' | 'done' | 'error' | 'partial' | 'stopped'
   stepsJson: string
   result: string
   chatId: string
@@ -164,9 +164,17 @@ export interface AgentErrorEvent {
 
 export interface AgentDoneEvent {
   type: 'done'
+  outcome: 'complete' | 'partial' | 'stopped'
 }
 
-export type AgentEvent = AgentTextEvent | AgentStreamEvent | AgentReasoningEvent | AgentToolUseEvent | AgentErrorEvent | AgentDoneEvent
+export interface AgentStatusEvent {
+  type: 'status'
+  phase: 'thinking' | 'approval' | 'executing' | 'stopping'
+  detail: string
+  round: number
+}
+
+export type AgentEvent = AgentTextEvent | AgentStreamEvent | AgentReasoningEvent | AgentToolUseEvent | AgentErrorEvent | AgentDoneEvent | AgentStatusEvent
 
 // --- Task Steps (for WorkflowEngine / ResultPage) ---
 

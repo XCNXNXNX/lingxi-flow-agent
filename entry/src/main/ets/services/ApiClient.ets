@@ -2,6 +2,7 @@
 // Fixed: uses object literals instead of 'new InterfaceName()' which is illegal in ArkTS
 import { http } from '@kit.NetworkKit'
 import { util } from '@kit.ArkTS'
+import { normalizeModelEndpoint } from './EndpointPolicy'
 import { Logger } from '../utils/Logger'
 import { ApiConfig, ApiMessage, ApiResponse, ApiChoice, ApiUsage, ToolDefinition, ToolCall, ToolCallFunction } from '../model/Types'
 
@@ -148,6 +149,13 @@ async function sleepMs(ms: number): Promise<void> {
 
 export class ApiClient {
   private config: ApiConfig
+  private cancelled: boolean = false
+  private abortRequest: (() => void) | null = null
+
+  cancel(): void {
+    this.cancelled = true
+    if (this.abortRequest) { this.abortRequest() }
+  }
   // Adaptive: if a request times out (possibly because the provider/gateway chokes
   // on the thinking param), we retry WITHOUT it before giving up.
   private thinkingOptOut: boolean = false
@@ -165,72 +173,57 @@ export class ApiClient {
   }
 
   async sendMessage(messages: ApiMessage[], tools?: ToolDefinition[]): Promise<ApiResponse> {
-    const url: string = this.config.baseUrl + '/chat/completions'
-
+    if (this.cancelled) { throw new Error('请求已停止') }
+    const url: string = normalizeModelEndpoint(this.config.baseUrl) + '/chat/completions'
     const apiMessages: ApiRequestMessage[] = this.buildRequestMessages(messages)
     const body: ApiRequestBody = this.buildRequestBody(apiMessages, tools, false)
-
-    const httpRequest: http.HttpRequest = http.createHttp()
-    let retries: number = 0
-    const maxRetries: number = 3
-
-    while (retries <= maxRetries) {
-      try {
-        Logger.info('ApiClient', 'req model=' + this.config.model + ' msgs=' + messages.length + ' tools=' + (tools ? tools.length : 0))
-
-      const response: http.HttpResponse = await httpRequest.request(url, {
-          method: http.RequestMethod.POST,
-          header: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'Authorization': 'Bearer ' + this.config.apiKey
-          },
-          extraData: JSON.stringify(body),
-          connectTimeout: 60000,
-          readTimeout: 180000
-        })
-
-        if (response.responseCode === 429) {
-          retries++
-          if (retries > maxRetries) {
-            throw new Error('Rate limited: too many requests')
+    // Retry only a rate limit, never an ambiguous network failure or a malformed response.
+    for (let attempt: number = 0; attempt <= 2; attempt++) {
+      if (this.cancelled) { throw new Error('请求已停止') }
+      const request: http.HttpRequest = http.createHttp()
+      const response: http.HttpResponse = await new Promise<http.HttpResponse>(
+        (resolve: (value: http.HttpResponse) => void, reject: (error: Error) => void): void => {
+          let settled: boolean = false
+          const finish = (): boolean => {
+            if (settled) { return false }
+            settled = true
+            this.abortRequest = null
+            request.destroy()
+            return true
           }
-          const waitMs: number = Math.pow(2, retries) * 1000
-          Logger.warn('ApiClient', 'rate limited, retry ' + retries + ', wait ' + waitMs + 'ms')
-          await sleepMs(waitMs)
-          continue
-        }
-
-        if (response.responseCode !== 200) {
-          throw new Error('API error ' + response.responseCode + ': ' + (response.result as string))
-        }
-
-        const result: ApiResponseBody = JSON.parse(response.result as string) as ApiResponseBody
-        if (result.error) {
-          throw new Error('API error: ' + result.error.message)
-        }
-
-        httpRequest.destroy()
-        return this.parseResponse(result)
-      } catch (e) {
-        const errMsg: string = (e as Error).message
-        const isTimeout: boolean = errMsg.indexOf('timeout') >= 0 || errMsg.indexOf('超时') >= 0 ||
-          errMsg.indexOf('Timeout') >= 0
-        if (isTimeout || retries >= maxRetries) {
-          // Timeout errors mean the provider is queueing - retrying just queues
-          // again and multiplies the wait (120s x N). Fail fast instead.
-          httpRequest.destroy()
-          throw e as Error
-        }
-        retries++
-        Logger.warn('ApiClient', 'request failed, retry ' + retries + ': ' + errMsg)
-        const waitMs: number = Math.pow(2, retries) * 1000
-        await sleepMs(waitMs)
+          this.abortRequest = (): void => {
+            if (finish()) { reject(new Error('请求已停止')) }
+          }
+          request.request(url, {
+            method: http.RequestMethod.POST,
+            header: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'Authorization': 'Bearer ' + this.config.apiKey
+            },
+            extraData: JSON.stringify(body),
+            connectTimeout: 60000,
+            readTimeout: 180000
+          }).then((value: http.HttpResponse): void => {
+            if (finish()) { resolve(value) }
+          }).catch((error: Error): void => {
+            if (finish()) { reject(error) }
+          })
+        })
+      if (response.responseCode === 429 && attempt < 2) {
+        await sleepMs((attempt + 1) * 1000)
+        continue
       }
+      if (response.responseCode !== 200) {
+        throw new Error('模型服务 HTTP ' + response.responseCode + '，请检查通道配置或余额')
+      }
+      const result: ApiResponseBody = JSON.parse(response.result as string) as ApiResponseBody
+      if (result.error || !result.choices || result.choices.length === 0) {
+        throw new Error('模型没有返回有效结果')
+      }
+      return this.parseResponse(result)
     }
-
-    httpRequest.destroy()
-    throw new Error('API request failed after max retries')
+    throw new Error('模型请求失败')
   }
 
   private buildRequestMessages(messages: ApiMessage[]): ApiRequestMessage[] {
@@ -309,17 +302,16 @@ export class ApiClient {
   /**
    * Streaming (SSE) chat completion.
    * onDelta(text, finishReason, reasoningText) is called on every delta with accumulated text.
-   * onEagerToolCall fires the MOMENT a tool call's arguments JSON is complete during streaming,
-   * so the caller can execute the tool in parallel with the rest of the stream (eager tool calling).
+   * Tool calls are accumulated as data; no effects occur until a complete response returns.
    * Resolves with the full ApiResponse once the stream ends ([DONE] or dataEnd).
    */
   async sendMessageStream(
     messages: ApiMessage[],
     tools: ToolDefinition[] | undefined,
-    onDelta: (text: string, finishReason: string, reasoningText: string) => void,
-    onEagerToolCall?: (toolCall: ToolCall) => void
+    onDelta: (text: string, finishReason: string, reasoningText: string) => void
   ): Promise<ApiResponse> {
-    const url: string = this.config.baseUrl + '/chat/completions'
+    if (this.cancelled) { throw new Error('请求已停止') }
+    const url: string = normalizeModelEndpoint(this.config.baseUrl) + '/chat/completions'
     const apiMessages: ApiRequestMessage[] = this.buildRequestMessages(messages)
     const body: ApiRequestBody = this.buildRequestBody(apiMessages, tools, true)
     const httpRequest: http.HttpRequest = http.createHttp()
@@ -336,12 +328,13 @@ export class ApiClient {
     let accReasoning: string = ''
     let finishReason: string = ''
     let resolved: boolean = false
+    let receivedDone: boolean = false
+    let dataEnded: boolean = false
     let lastDataAt: number = Date.now()
-    // Eager tool calling: indexes whose arguments already closed & fired
-    const eagerFired: Set<number> = new Set()
+
 
     return new Promise<ApiResponse>((resolve: (resp: ApiResponse) => void, reject: (err: Error) => void): void => {
-      // Watchdog: DeepSeek queues requests during peak hours - first token can take
+      // Watchdog: providers may queue requests during peak hours - first token can take
       // 1-3 minutes. 90s was too aggressive: killing the stream then retrying
       // non-streaming meant QUEUEING TWICE (double the wait). Now 180s, and queue
       // timeouts fail fast instead of falling back (see AgentCore).
@@ -357,6 +350,7 @@ export class ApiClient {
         if (firstByteAt === 0 && Date.now() - reqStartAt > 30000) {
           resolved = true
           clearInterval(watchdog)
+          this.abortRequest = null
           httpRequest.destroy()
           Logger.warn('ApiClient', 'STREAM first-byte stall after 30s, auto fallback to non-stream')
           reject(new Error('首字节等待超时（30 秒未收到数据），自动切换非流式重试'))
@@ -365,6 +359,7 @@ export class ApiClient {
         if (Date.now() - lastDataAt > 300000) {
           resolved = true
           clearInterval(watchdog)
+          this.abortRequest = null
           httpRequest.destroy()
           const waitedSec: number = Math.round((Date.now() - reqStartAt) / 1000)
           const byteInfo: string = firstByteAt > 0
@@ -376,12 +371,21 @@ export class ApiClient {
         }
       }, 5000)
 
+      this.abortRequest = (): void => {
+        if (resolved) { return }
+        resolved = true
+        clearInterval(watchdog)
+        this.abortRequest = null
+        httpRequest.destroy()
+        reject(new Error('请求已停止'))
+      }
       const finalize = (): void => {
         if (resolved) {
           return
         }
         resolved = true
         clearInterval(watchdog)
+        this.abortRequest = null
         httpRequest.destroy()
         const totalMs: number = Date.now() - reqStartAt
         Logger.info('ApiClient', 'STREAM done in ' + (totalMs / 1000).toFixed(1) + 's' +
@@ -416,6 +420,7 @@ export class ApiClient {
       }
 
       httpRequest.on('dataReceive', (data: ArrayBuffer): void => {
+        if (resolved) { return }
         lastDataAt = Date.now()
         if (!firstByteLogged) {
           firstByteLogged = true
@@ -430,7 +435,7 @@ export class ApiClient {
           if (line.startsWith('data:')) {
             const payload: string = line.substring(5).trim()
             if (payload === '[DONE]') {
-              finalize()
+              receivedDone = true
               return
             }
             try {
@@ -458,7 +463,7 @@ export class ApiClient {
                   onDelta(accText, finishReason, accReasoning)
                 }
                 if (delta.tool_calls && delta.tool_calls.length > 0) {
-                  this.accumulateToolCall(toolCallMap, delta.tool_calls, onEagerToolCall, eagerFired)
+                  this.accumulateToolCall(toolCallMap, delta.tool_calls)
                 }
               } else if (choice.message && choice.message.content && choice.message.content.length > 0) {
                 // Non-standard provider: full message in one chunk instead of deltas
@@ -474,10 +479,10 @@ export class ApiClient {
       })
 
       httpRequest.on('dataEnd', (): void => {
-        finalize()
+        dataEnded = true
       })
 
-      httpRequest.request(url, {
+      httpRequest.requestInStream(url, {
         method: http.RequestMethod.POST,
         header: {
           'Content-Type': 'application/json',
@@ -487,20 +492,34 @@ export class ApiClient {
         extraData: JSON.stringify(body),
         connectTimeout: 60000,
         readTimeout: 180000
-      }).then((response: http.HttpResponse): void => {
-        if (response.responseCode !== 200) {
+      }).then((responseCode: number): void => {
+        if (responseCode !== 200) {
           if (resolved) {
             return
           }
           resolved = true
+          clearInterval(watchdog)
+          this.abortRequest = null
           httpRequest.destroy()
-          reject(new Error('API error ' + response.responseCode + ': ' + (response.result as string)))
+          reject(new Error('模型服务 HTTP ' + responseCode))
+          return
+        }
+        if (!resolved && (receivedDone || dataEnded) && finishReason.length > 0) {
+          finalize()
+        } else if (!resolved) {
+          resolved = true
+          clearInterval(watchdog)
+          this.abortRequest = null
+          httpRequest.destroy()
+          reject(new Error('流式回复未完整结束，已阻止工具执行'))
         }
       }).catch((e: Error): void => {
         if (resolved) {
           return
         }
         resolved = true
+        clearInterval(watchdog)
+        this.abortRequest = null
         httpRequest.destroy()
         reject(e as Error)
       })
@@ -508,8 +527,7 @@ export class ApiClient {
   }
 
   // Accumulate streaming tool_call deltas (fragments arrive across chunks)
-  private accumulateToolCall(map: Map<number, ToolCall>, deltas: ApiStreamToolCallDelta[],
-    onEager?: (toolCall: ToolCall) => void, eagerFired?: Set<number>): void {
+  private accumulateToolCall(map: Map<number, ToolCall>, deltas: ApiStreamToolCallDelta[]): void {
     for (let i: number = 0; i < deltas.length; i++) {
       const d: ApiStreamToolCallDelta = deltas[i]
       let tc: ToolCall | undefined = map.get(d.index)
@@ -532,21 +550,7 @@ export class ApiClient {
           tc.function.arguments += d.function.arguments
         }
       }
-      // EAGER TOOL CALLING: when the arguments JSON becomes complete and parseable
-      // mid-stream, fire the tool immediately - its execution overlaps with the
-      // rest of the LLM output (tool-call pipelining, ~50% faster tool chains).
-      if (onEager && eagerFired && !eagerFired.has(d.index) &&
-        tc.id.length > 0 && tc.function.name.length > 0 && tc.function.arguments.length > 0) {
-        try {
-          const parsed: Object = JSON.parse(tc.function.arguments) as Object
-          if (parsed !== null && typeof parsed === 'object') {
-            eagerFired.add(d.index)
-            onEager(tc)
-          }
-        } catch (_e) {
-          // arguments not complete yet - keep accumulating
-        }
-      }
+
     }
   }
 
@@ -586,9 +590,9 @@ export class ApiClient {
     }
 
     const apiUsage: ApiUsage = {
-      promptTokens: body.usage.prompt_tokens,
-      completionTokens: body.usage.completion_tokens,
-      totalTokens: body.usage.total_tokens
+      promptTokens: body.usage ? body.usage.prompt_tokens : 0,
+      completionTokens: body.usage ? body.usage.completion_tokens : 0,
+      totalTokens: body.usage ? body.usage.total_tokens : 0
     }
 
     const apiResponse: ApiResponse = {
@@ -601,28 +605,24 @@ export class ApiClient {
   }
 
   async fetchModels(modelsUrl: string): Promise<string[]> {
+    const base: string = normalizeModelEndpoint(this.config.baseUrl)
+    const expected: string = base + '/models'
+    // The configured provider is the only recipient of its key.
+    if (modelsUrl !== expected) { throw new Error('模型目录地址与模型通道不一致') }
+    const request: http.HttpRequest = http.createHttp()
     try {
-      const httpRequest: http.HttpRequest = http.createHttp()
-      const response: http.HttpResponse = await httpRequest.request(modelsUrl, {
+      const response: http.HttpResponse = await request.request(expected, {
         method: http.RequestMethod.GET,
         header: { 'Authorization': 'Bearer ' + this.config.apiKey },
-        connectTimeout: 10000,
-        readTimeout: 10000
+        connectTimeout: 10000, readTimeout: 10000
       })
-      httpRequest.destroy()
-      const raw: string = response.result as string
-      const data: ModelsResponseData = JSON.parse(raw) as ModelsResponseData
+      if (response.responseCode !== 200) { throw new Error('模型目录 HTTP ' + response.responseCode) }
+      const data: ModelsResponseData = JSON.parse(response.result as string) as ModelsResponseData
       const names: string[] = []
-      for (let i: number = 0; i < data.data.length && i < 20; i++) {
-        const id: string = data.data[i].id || ''
-        if (id.length > 0) {
-          names.push(id)
-        }
+      for (let i: number = 0; i < data.data.length && i < 100; i++) {
+        if (data.data[i].id) { names.push(data.data[i].id) }
       }
       return names
-    } catch (e) {
-      Logger.warn('ApiClient', 'fetchModels failed: ' + (e as Error).message)
-      return []
-    }
+    } finally { request.destroy() }
   }
 }

@@ -164,7 +164,7 @@ function formatResults(query: string, engine: string, results: SearchResult[]): 
 async function webSearch(input: Record<string, Object>): Promise<string> {
   const query: string = (input['query'] as string) || ''
   if (query.length === 0) {
-    return 'Error: query is required'
+    throw new Error('Error: query is required')
   }
 
   const encodedQuery: string = encodeURIComponent(query)
@@ -195,24 +195,24 @@ async function webSearch(input: Record<string, Object>): Promise<string> {
     // fall through
   }
 
-  return '搜索失败: 无法访问搜索引擎（请检查网络连接）'
+  throw new Error('搜索失败: 无法访问搜索引擎（请检查网络连接）')
 }
 
 async function webFetch(input: Record<string, Object>): Promise<string> {
   const url: string = (input['url'] as string) || ''
   if (url.length === 0) {
-    return 'Error: url is required'
+    throw new Error('Error: url is required')
   }
 
   try {
     const body: string = await httpGetText(url)
     if (body.length === 0) {
-      return '抓取失败: 无法访问 ' + url
+      throw new Error('抓取失败: 无法访问 ' + url)
     }
     const text: string = stripHtmlTags(body)
     return truncateText(text, MAX_FETCH_CHARS)
   } catch (e) {
-    return '抓取出错: ' + (e as Error).message
+    throw new Error('抓取出错: ' + (e as Error).message)
   }
 }
 

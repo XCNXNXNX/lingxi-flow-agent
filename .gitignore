@@ -10,3 +10,12 @@
 /.clang-tidy
 **/.test
 /.appanalyzer
+# Keep device signing files and generated artifacts out of Git.
+*.p12
+*.p7b
+*.cer
+*.hap
+*.hsp
+*.app
+**/material/
+release/

@@ -37,6 +37,7 @@ export class ToolRegistry {
     executor: ToolExecutor,
     group: string = '其他工具'
   ): void {
+    if (this.tools.has(name)) { throw new Error('Duplicate tool: ' + name) }
     const fn: ToolFunction = {
       name: name,
       description: description,
@@ -208,6 +209,39 @@ export class ToolRegistry {
 
     try {
       const input: Record<string, Object> = JSON.parse(inputJson) as Record<string, Object>
+      if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('工具参数须为 JSON 对象')
+      }
+      const schema: Record<string, Object> = tool.definition.function.parameters
+      const required: string[] = (schema['required'] as string[]) || []
+      for (let r: number = 0; r < required.length; r++) {
+        if (!Object.keys(input).includes(required[r]) || input[required[r]] === null ||
+          input[required[r]] === undefined) { throw new Error('缺少必填参数: ' + required[r]) }
+      }
+      const properties: Record<string, Record<string, Object>> =
+        (schema['properties'] as Record<string, Record<string, Object>>) || {}
+      const keys: string[] = Object.keys(input)
+      for (let k: number = 0; k < keys.length; k++) {
+        const key: string = keys[k]
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          throw new Error('不允许的参数')
+        }
+        const field: Record<string, Object> | undefined = properties[key]
+        if (!field) { continue }
+        const type: string = (field['type'] as string) || ''
+        const value: Object = input[key]
+        if ((type === 'string' && typeof value !== 'string') ||
+          ((type === 'number' || type === 'integer') &&
+            (typeof value !== 'number' || !Number.isFinite(value as number))) ||
+          (type === 'integer' && !Number.isInteger(value as number)) ||
+          (type === 'boolean' && typeof value !== 'boolean') ||
+          (type === 'array' && !Array.isArray(value)) ||
+          (type === 'object' && (value === null || typeof value !== 'object' || Array.isArray(value)))) {
+          throw new Error('参数类型错误: ' + key)
+        }
+        const choices: Object[] | undefined = field['enum'] as Object[]
+        if (choices && !choices.includes(value)) { throw new Error('参数不在允许范围: ' + key) }
+      }
       Logger.info('ToolRegistry', 'Execute: ' + name)
       const resultStr: string = await tool.executor(input)
       const okResult: ToolResult = {
@@ -218,7 +252,7 @@ export class ToolRegistry {
       return okResult
     } catch (e) {
       const errorMsg: string = (e as Error).message || String(e)
-      Logger.error('ToolRegistry', name + ' failed: ' + errorMsg)
+      Logger.error('ToolRegistry', name + ' failed')
       const failResult: ToolResult = {
         toolCallId: toolCallId,
         content: 'Error: ' + errorMsg,

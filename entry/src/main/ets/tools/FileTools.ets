@@ -15,11 +15,15 @@ export function getFileBaseDir(): string {
 }
 
 function resolvePath(path: string): string {
-  const normalized: string = path.replace(/\.\.\//g, '').replace(/\.\./g, '')
-  if (normalized.startsWith('/')) {
-    return gBaseDir + normalized
+  if (!gBaseDir) { throw new Error('文件服务未初始化') }
+  if (path.includes('\\') || path.includes('\u0000')) { throw new Error('无效路径') }
+  const segments: string[] = path.split('/')
+  const normalized: string[] = []
+  for (let i: number = 0; i < segments.length; i++) {
+    if (segments[i] === '..') { throw new Error('不能访问沙盒以外的路径') }
+    if (segments[i] !== '' && segments[i] !== '.') { normalized.push(segments[i]) }
   }
-  return gBaseDir + '/' + normalized
+  return gBaseDir + '/' + normalized.join('/')
 }
 
 const SCHEMA_MKDIR: Record<string, Object> = JSON.parse('{"type":"object","properties":{"path":{"type":"string","description":"Directory path to create"}},"required":["path"]}') as Record<string, Object>
@@ -34,7 +38,7 @@ const SCHEMA_DELETE: Record<string, Object> = JSON.parse('{"type":"object","prop
 
 const SCHEMA_SEARCH: Record<string, Object> = JSON.parse('{"type":"object","properties":{"query":{"type":"string","description":"Search keyword"}},"required":["query"]}') as Record<string, Object>
 
-const SCHEMA_PASTE: Record<string, Object> = JSON.parse('{"type":"object","properties":{"path":{"type":"string","description":"Destination path to paste to"}},"required":["path"]}') as Record<string, Object>
+const SCHEMA_PASTE: Record<string, Object> = JSON.parse('{"type":"object","properties":{"source":{"type":"string","description":"Explicit source file path"},"path":{"type":"string","description":"Destination path to paste to"}},"required":["source","path"]}') as Record<string, Object>
 
 export function registerFileTools(registry: ToolRegistry): void {
   registry.registerTool(
@@ -42,7 +46,8 @@ export function registerFileTools(registry: ToolRegistry): void {
     'Create a new directory in the app sandbox',
     SCHEMA_MKDIR,
     async (input: Record<string, Object>): Promise<string> => {
-      const path: string = input['path'] as string || 'new_folder'
+      const path: string = input['path'] as string || ''
+      if (!path.trim()) { throw new Error('目录名不能为空') }
       const full: string = resolvePath(path)
       await fileIo.mkdir(full, true)
       return '已创建文件夹: ' + path
@@ -55,7 +60,8 @@ export function registerFileTools(registry: ToolRegistry): void {
     'Write content to a file. Creates parent directories if needed.',
     SCHEMA_WRITE,
     async (input: Record<string, Object>): Promise<string> => {
-      const path: string = input['path'] as string || 'note.txt'
+      const path: string = input['path'] as string || ''
+      if (!path.trim()) { throw new Error('文件名不能为空') }
       const content: string = input['content'] as string || ''
       const full: string = resolvePath(path)
 
@@ -70,8 +76,7 @@ export function registerFileTools(registry: ToolRegistry): void {
 
       const file: fileIo.File = fileIo.openSync(full,
         fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC)
-      fileIo.writeSync(file.fd, content)
-      fileIo.closeSync(file)
+      try { fileIo.writeSync(file.fd, content) } finally { fileIo.closeSync(file) }
 
       return '已写入 ' + content.length + ' 字符到: ' + path
     },
@@ -89,12 +94,12 @@ export function registerFileTools(registry: ToolRegistry): void {
         // Guard: reading a directory is a guaranteed failure - tell the model clearly
         const stat: fileIo.Stat = fileIo.statSync(full)
         if (stat.isDirectory()) {
-          return '错误: "' + path + '" 是一个目录（文件夹）。read_file 只能读取文件。如需查看目录内容，请改用 list_files 工具列出该目录。'
+          throw new Error('错误: "' + path + '" 是一个目录（文件夹）。read_file 只能读取文件。如需查看目录内容，请改用 list_files 工具列出该目录。')
         }
         const content: string = fileIo.readTextSync(full)
         return content
       } catch (e) {
-        return '读取文件失败: ' + path + ' - ' + (e as Error).message
+        throw new Error('读取文件失败: ' + path + ' - ' + (e as Error).message)
       }
     },
     '文件管理'
@@ -111,7 +116,7 @@ export function registerFileTools(registry: ToolRegistry): void {
         // Guard: listing a file is a guaranteed failure - tell the model clearly
         const stat: fileIo.Stat = fileIo.statSync(full)
         if (!stat.isDirectory()) {
-          return '错误: "' + path + '" 是一个文件而不是目录。list_files 只能列出目录内容。若要读取该文件内容，请改用 read_file 工具。'
+          throw new Error('错误: "' + path + '" 是一个文件而不是目录。list_files 只能列出目录内容。若要读取该文件内容，请改用 read_file 工具。')
         }
         const files: string[] = fileIo.listFileSync(full)
         if (files.length === 0) {
@@ -145,7 +150,7 @@ export function registerFileTools(registry: ToolRegistry): void {
         }
         return result
       } catch (e) {
-        return '列目录失败: ' + path + ' - ' + (e as Error).message
+        throw new Error('列目录失败: ' + path + ' - ' + (e as Error).message)
       }
     },
     '文件管理'
@@ -179,7 +184,7 @@ export function registerFileTools(registry: ToolRegistry): void {
           }
         }
       } catch (e) {
-        return '搜索失败: ' + (e as Error).message
+        throw new Error('搜索失败: ' + (e as Error).message)
       }
       if (results.length === 0) {
         return '未找到匹配 "' + query + '" 的文件'
@@ -206,43 +211,36 @@ export function registerFileTools(registry: ToolRegistry): void {
 
   Logger.info('FileTools', 'Registered 6 file tools')
 
-let gClipboard: string = ''
-
   registry.registerTool(
     'copy_file',
-    'Copy a file path to clipboard (for later paste)',
+    'Select a source file. Returns a path required explicitly by paste_file',
     SCHEMA_DELETE,
     async (input: Record<string, Object>): Promise<string> => {
       const path: string = input['path'] as string || ''
       const full: string = resolvePath(path)
-      gClipboard = full
-      return '已复制到剪贴板: ' + path
+      const stat: fileIo.Stat = fileIo.statSync(full)
+      if (stat.isDirectory()) { throw new Error('只支持记录文件路径') }
+      return '已选中源文件: ' + path + '；paste_file 必须显式填写 source 和 path'
     },
     '文件管理'
   )
 
   registry.registerTool(
     'paste_file',
-    'Paste the previously copied file to a new location',
+    'Copy an explicitly specified source file to a destination path (may overwrite)',
     SCHEMA_PASTE,
     async (input: Record<string, Object>): Promise<string> => {
       const dest: string = input['path'] as string || ''
-      if (gClipboard.length === 0) {
-        return '剪贴板为空，请先复制文件'
-      }
+      const source: string = resolvePath(input['source'] as string || '')
       const destFull: string = resolvePath(dest)
+      if (source === destFull) { throw new Error('源文件与目标文件相同') }
       try {
-        const srcFile = await fileIo.open(gClipboard, 0)
-        const info = await fileIo.stat(gClipboard)
-        const buf: ArrayBuffer = new ArrayBuffer(info.size > 0 ? info.size : 4096)
-        await fileIo.read(srcFile.fd, buf)
-        await fileIo.close(srcFile)
-        const destFile = await fileIo.open(destFull, 0o102)
-        await fileIo.write(destFile.fd, buf)
-        await fileIo.close(destFile)
+        const info: fileIo.Stat = await fileIo.stat(source)
+        if (info.isDirectory()) { throw new Error('仅支持复制文件') }
+        await fileIo.copyFile(source, destFull)
         return '已粘贴到: ' + dest
       } catch (e) {
-        return '粘贴失败: ' + (e as Error).message
+        throw new Error('粘贴失败: ' + (e as Error).message)
       }
     },
     '文件管理'

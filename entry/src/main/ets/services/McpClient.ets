@@ -145,10 +145,10 @@ export class McpClient {
   private async initServer(url: string): Promise<boolean> {
     this.state = { url: url, sessionId: '', tools: [], ready: false }
     try {
-      Logger.info('McpClient', 'initializing server: ' + url)
+      Logger.info('McpClient', 'initializing configured server')
 
       // 1) initialize
-      const clientInfo: McpClientInfo = { name: 'lingxi-flow', version: '0.7.0' }
+      const clientInfo: McpClientInfo = { name: 'lingxi-flow', version: '2.0.0' }
       const initParams: McpInitializeParams = {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
@@ -204,7 +204,7 @@ export class McpClient {
 
   async callTool(originalName: string, args: Record<string, Object>): Promise<string> {
     if (!this.state.ready) {
-      return 'MCP 服务器不可用，请检查配置'
+      throw new Error('MCP 服务器不可用，请检查配置')
     }
     const params: JsonRpcToolCallParams = { name: originalName, arguments: args }
     const request: JsonRpcToolCallRequest = {
@@ -219,26 +219,19 @@ export class McpClient {
       const body: string = (await this.postJsonRpc(this.state.url, this.state.sessionId, bodyStr)).body
       return this.extractCallResult(this.parseJsonRpcResponse(body))
     } catch (e) {
-      // Session may have expired - re-init once and retry
-      Logger.warn('McpClient', 'callTool failed, re-initializing: ' + (e as Error).message)
-      const ok: boolean = await this.initServer(this.state.url)
-      if (ok) {
-        try {
-          const body2: string = (await this.postJsonRpc(this.state.url, this.state.sessionId, bodyStr)).body
-          return this.extractCallResult(this.parseJsonRpcResponse(body2))
-        } catch (e2) {
-          return 'MCP 调用失败: ' + (e2 as Error).message
-        }
-      }
-      return 'MCP 调用失败: ' + (e as Error).message
+      // A lost response does not prove a remote action failed. Never replay mutations.
+      Logger.warn('McpClient', 'tool call not confirmed; no automatic replay')
+      throw new Error('MCP 调用未确认：请检查远端实际状态，避免重复执行')
+
     }
   }
 
   private extractCallResult(response: McpJsonRpcResponse): string {
     if (response.error) {
-      return 'MCP 工具错误: ' + response.error.message
+      throw new Error('MCP 工具错误: ' + response.error.message)
     }
     if (response.result) {
+      if (response.result['isError'] === true) { throw new Error('MCP 工具报告失败') }
       const content: McpContentItem[] = response.result['content'] as McpContentItem[]
       if (content && content.length > 0) {
         const texts: string[] = []
@@ -254,7 +247,7 @@ export class McpClient {
       }
       return JSON.stringify(response.result)
     }
-    return 'MCP 工具无返回结果'
+    throw new Error('MCP 工具无返回结果')
   }
 
   // --- HTTP layer ---

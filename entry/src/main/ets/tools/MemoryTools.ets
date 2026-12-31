@@ -36,10 +36,10 @@ async function memoryWrite(input: Record<string, Object>): Promise<string> {
   const name: string = (input['name'] as string) || ''
   const content: string = (input['content'] as string) || ''
   if (name.length === 0) {
-    return 'Error: name is required'
+    throw new Error('Error: name is required')
   }
   if (content.length === 0) {
-    return 'Error: content is required'
+    throw new Error('Error: content is required')
   }
 
   const safeName: string = sanitizeName(name)
@@ -52,14 +52,14 @@ async function memoryWrite(input: Record<string, Object>): Promise<string> {
     ragService.markDirty()
     return '已记住 "' + name + '"（' + content.length + ' 字符）'
   } catch (e) {
-    return '保存记忆失败: ' + (e as Error).message
+    throw new Error('保存记忆失败: ' + (e as Error).message)
   }
 }
 
 async function memoryRead(input: Record<string, Object>): Promise<string> {
   const name: string = (input['name'] as string) || ''
   if (name.length === 0) {
-    return 'Error: name is required'
+    throw new Error('Error: name is required')
   }
   const safeName: string = sanitizeName(name)
   const path: string = gMemoryDir + '/' + safeName + '.md'

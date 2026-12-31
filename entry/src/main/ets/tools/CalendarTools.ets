@@ -66,12 +66,13 @@ function formatEventTime(ms: number): string {
 async function calendarCreate(input: Record<string, Object>): Promise<string> {
   const title: string = (input['title'] as string) || ''
   if (title.length === 0) {
-    return 'Error: title is required'
+    throw new Error('Error: title is required')
   }
   const desc: string = (input['description'] as string) || ''
   const durationMin: number = parseInt(String(input['duration_minutes'] === undefined ? '60' : input['duration_minutes'])) || 60
 
-  let startMs: number = Date.now()
+  if (durationMin < 1 || durationMin > 10080) { throw new Error('持续时间无效') }
+  let startMs: number = 0
   if (input['start_time'] !== undefined) {
     const st: number = parseInt(String(input['start_time'])) || 0
     if (st > 0) {
@@ -82,9 +83,10 @@ async function calendarCreate(input: Record<string, Object>): Promise<string> {
     startMs = Date.now() + mn * 60000
   }
 
+  if (startMs <= Date.now()) { throw new Error('需要明确的未来开始时间') }
   const granted: boolean = await ensureCalendarPermission()
   if (!granted) {
-    return '未获得日历权限，无法创建日程（请在弹窗中允许）'
+    throw new Error('未获得日历权限，无法创建日程（请在弹窗中允许）')
   }
 
   try {
@@ -110,10 +112,10 @@ async function calendarCreate(input: Record<string, Object>): Promise<string> {
       }
     }
     const eventId: number = await cal.addEvent(event)
-    Logger.info('CalendarTools', 'created event ' + title + ' id=' + eventId)
+    Logger.info('CalendarTools', 'created event id=' + eventId)
     return '已创建日历日程: ' + title + '（' + formatEventTime(startMs) + ' 开始，持续 ' + durationMin + ' 分钟，已设置提前 10 分钟提醒）'
   } catch (e) {
-    return '创建日程失败: ' + (e as Error).message
+    throw new Error('创建日程失败: ' + (e as Error).message)
   }
 }
 
@@ -121,7 +123,7 @@ async function calendarQuery(input: Record<string, Object>): Promise<string> {
   const days: number = parseInt(String(input['days'] === undefined ? '7' : input['days'])) || 7
   const granted: boolean = await ensureCalendarPermission()
   if (!granted) {
-    return '未获得日历权限，无法查询日程'
+    throw new Error('未获得日历权限，无法查询日程')
   }
   try {
     const cal: calendarManager.Calendar = await getCalendar()
@@ -138,7 +140,7 @@ async function calendarQuery(input: Record<string, Object>): Promise<string> {
     }
     return out
   } catch (e) {
-    return '查询日程失败: ' + (e as Error).message
+    throw new Error('查询日程失败: ' + (e as Error).message)
   }
 }
 

@@ -3,12 +3,15 @@ import { common, abilityAccessCtrl, Permissions, PermissionRequestResult } from 
 import { agentCore } from '../engine/AgentCore'
 import { configService } from '../services/ConfigService'
 import { dbService } from '../engine/DatabaseService'
+import { normalizeModelEndpoint } from '../services/EndpointPolicy'
 import { ApiClient } from '../services/ApiClient'
 import { voiceService } from '../services/VoiceService'
 import { ThemeStyle, ThemeColors, getThemeColors } from '../utils/ThemeService'
 import { generateId } from '../utils/TextFormatter'
 import { Logger } from '../utils/Logger'
 import { AgentEvent, ApiConfig, ChatConversation, ToolCallRecord } from '../model/Types'
+import { ToolApprovalCard } from '../components/ToolApprovalCard'
+import { ToolApprovalRequest, RunOptions } from '../engine/RunControl'
 import { MarkdownText } from '../components/MarkdownText'
 
 interface DisplayMessage {
@@ -36,6 +39,14 @@ struct ChatPage {
   @State thinkSeconds: number = 0
   @State inputText: string = ''
   @State isRunning: boolean = false
+  @State agentMode: boolean = true
+  @State knowledgeMode: number = 0
+  @State runPhase: string = ''
+  @State round: number = 0
+  @State stopping: boolean = false
+  @State pendingApproval: ToolApprovalRequest | null = null
+  private resolveApproval: ((allowed: boolean) => void) | null = null
+  private selectedChat: boolean = false
   @State hasApiKey: boolean = false
   @State currentToolInfo: string = ''
   @State showSettings: boolean = false
@@ -70,18 +81,31 @@ struct ChatPage {
   async aboutToAppear(): Promise<void> {
     this.destroyed = false
     this.chatId = generateId()
+    this.agentMode = !(await configService.getFastMode())
+    const requested: string | undefined = AppStorage.get<string>('lingxiOpenChat')
+    if (requested) {
+      this.chatId = requested
+      this.selectedChat = true
+      AppStorage.setOrCreate<string>('lingxiOpenChat', '')
+    }
+    const fresh: boolean | undefined = AppStorage.get<boolean>('lingxiNewChat')
+    if (fresh) {
+      this.selectedChat = true
+      AppStorage.setOrCreate<boolean>('lingxiNewChat', false)
+    }
     await this.refreshState()
     await this.loadConversations()
-    // Consume insight intent preset (小艺唤起 → 自动执行)
+    if (requested) {
+      const matches: ChatConversation[] = (await dbService.getAllChats()).filter((c: ChatConversation): boolean => c.id === requested)
+      if (matches.length > 0) { this.chatName = matches[0].name }
+      await this.loadMessages()
+    }
+    // Consume insight intent preset (小艺唤起 → 预填)
     const preset: string | undefined = AppStorage.get<string>('intentPresetText')
     if (preset && preset.length > 0) {
       AppStorage.setOrCreate<string>('intentPresetText', '')
       this.inputText = preset
-      setTimeout((): void => {
-        if (!this.destroyed) {
-          this.sendMessage()
-        }
-      }, 800)
+      // Intents prefill only; the user chooses whether to send to the model.
     }
   }
 
@@ -92,6 +116,7 @@ struct ChatPage {
 
   aboutToDisappear(): void {
     this.destroyed = true
+    if (this.isRunning) { this.stopRun() }
     this.savePosition()
     this.stopTypewriter()
     if (this.uiThrottleTimer >= 0) {
@@ -129,33 +154,50 @@ struct ChatPage {
       }
     }
     this.conversations = filtered
-    if (this.conversations.length > 0 && this.conversations[0].id !== this.chatId) {
+    const current: ChatConversation | undefined = filtered.find((conv: ChatConversation): boolean => conv.id === this.chatId)
+    if (current && !this.isRenaming) { this.chatName = current.name }
+    if (!this.selectedChat && !this.isRunning && this.conversations.length > 0 && this.conversations[0].id !== this.chatId) {
       const first: ChatConversation = this.conversations[0]
       this.chatId = first.id
       this.chatName = first.name
+      this.selectedChat = true
       await this.loadMessages()
     }
   }
 
   async switchChat(conv: ChatConversation): Promise<void> {
+    if (this.isRunning) { return }
+    this.selectedChat = true
     // Save the previous chat's scroll position before switching
     await this.savePosition()
     this.chatId = conv.id
     this.chatName = conv.name
     this.showConversations = false
+    this.knowledgeMode = 0
     await this.loadMessages()
   }
 
   async newChat(): Promise<void> {
+    if (this.isRunning) { return }
+    await this.savePosition()
+    this.selectedChat = true
     this.chatId = generateId()
     this.chatName = '新对话'
     this.messages = []
+    this.page = 1
+    this.knowledgeMode = 0
     this.syncPage()
     this.showConversations = false
     this.showChatMenu = false
   }
 
   async deleteChat(): Promise<void> {
+    if (this.isRunning) { return }
+    this.selectedChat = true
+    const decision = await promptAction.showDialog({ title: '删除当前会话？',
+      message: '此操作会删除本地对话与工具记录，不能恢复。',
+      buttons: [{ text: '保留', color: this.col().textSecondary }, { text: '删除', color: '#B45309' }] })
+    if (decision.index !== 1 || this.isRunning) { return }
     await dbService.deleteChat(this.chatId)
     this.showChatMenu = false
     this.messages = []
@@ -171,6 +213,7 @@ struct ChatPage {
   }
 
   async startRename(): Promise<void> {
+    if (this.isRunning) { return }
     this.renameText = this.chatName
     this.isRenaming = true
     this.showChatMenu = false
@@ -187,6 +230,8 @@ struct ChatPage {
   }
 
   async deleteMessagePair(pairId: string): Promise<void> {
+    if (this.isRunning) { return }
+    this.selectedChat = true
     const toRemove: string[] = []
     for (let i: number = 0; i < this.messages.length; i++) {
       if (this.messages[i].pairId === pairId) {
@@ -201,8 +246,7 @@ struct ChatPage {
   }
 
   async loadMessages(): Promise<void> {
-    // Restore pagination + scroll position of the previous chat (position memory)
-    await this.savePosition()
+    // Restore pagination and position only after switching; never save the old page as the new chat.
     const savedY: string | null = await dbService.getKV('chat_scroll_' + this.chatId)
     const savedPage: string | null = await dbService.getKV('chat_page_' + this.chatId)
 
@@ -231,6 +275,7 @@ struct ChatPage {
     const total: number = this.totalPages()
     const savedPageNum: number = savedPage ? parseInt(savedPage) : 1
     this.page = savedPageNum >= 1 && savedPageNum <= total ? savedPageNum : 1
+    this.syncPage()
     setTimeout((): void => {
       if (savedY && savedY.length > 0 && !this.destroyed) {
         const y: number = parseInt(savedY)
@@ -294,9 +339,13 @@ struct ChatPage {
 
   async sendMessage(): Promise<void> {
     const text: string = this.inputText.trim()
-    if (!text || this.isRunning) { return }
+    if (!text || this.isRunning || agentCore.isRunning(this.chatId)) { return }
     this.inputText = ''
     this.isRunning = true
+    this.selectedChat = true
+    this.stopping = false
+    this.round = 0
+    this.runPhase = '正在连接模型'
     this.currentToolInfo = ''
     // Sending jumps back to the newest page
     this.page = 1
@@ -355,7 +404,18 @@ struct ChatPage {
 
     if (!this.hasApiKey) {
       const reply: string = agentCore.getFallbackReply(text)
-      this.startTypewriter(thinkingId, reply, pairId)
+      const offlineText: string = '离线提示 · ' + reply
+      this.replaceThinking(thinkingId, offlineText, pairId)
+      try {
+        if (isFirstMsg) { this.chatName = text.substring(0, 18) }
+        await dbService.ensureChat(this.chatId, this.chatName)
+        await dbService.storeMessage({ id: userMsg.id, chatId: this.chatId, sender: 'user',
+          senderName: 'User', content: text, timestamp: userMsg.timestamp, isFromMe: true })
+        await dbService.storeMessage({ id: thinkingId, chatId: this.chatId, sender: 'assistant',
+          senderName: 'Lingxi', content: offlineText, timestamp: new Date(Date.now() + 1).toISOString(), isFromMe: false })
+      } catch (_e) { promptAction.showToast({ message: '离线记录未能保存' }) }
+      this.isRunning = false
+      await this.loadConversations()
       return
     }
 
@@ -364,8 +424,15 @@ struct ChatPage {
     let reasoningText: string = ''
     let replyReceived: boolean = false
     try {
+      const options: RunOptions = { allowTools: this.agentMode, useKnowledge: this.knowledgeMode > 0, useVectorKnowledge: this.knowledgeMode === 2,
+        approve: (request: ToolApprovalRequest): Promise<boolean> => this.askToolApproval(request) }
       await agentCore.runAgentStream(text, this.chatId, (event: AgentEvent): void => {
-      if (event.type === 'reasoning') {
+      if (this.destroyed) { return }
+      if (event.type === 'status') {
+        this.round = event.round
+        this.runPhase = event.phase === 'approval' ? '等待确认 · ' + event.detail :
+          event.phase === 'executing' ? '执行 · ' + event.detail : '模型 · ' + event.detail
+      } else if (event.type === 'reasoning') {
         // AI thinking: store it (shown collapsed on the final bubble), throttled UI update
         reasoningText = event.content
         this.updateThinkingBubble(thinkingId, streamedText, pairId, reasoningText)
@@ -384,49 +451,65 @@ struct ChatPage {
           this.messages[idx] = {
             id: ex.id, content: event.name + '...',
             isFromMe: ex.isFromMe, timestamp: ex.timestamp,
-            toolCalls: ex.toolCalls, reasoning: reasoningText,
+            toolCalls: toolCalls.slice(), reasoning: reasoningText,
             isThinking: ex.isThinking, pairId: pairId
           }
           this.syncPage()
         }
       } else if (event.type === 'text') {
         replyReceived = true
-        if (streamedText.length > 0) {
-          // Text was already streamed live - replace the bubble directly
-          this.replaceThinking(thinkingId, event.content, pairId, toolCalls, reasoningText)
-          this.isRunning = false
-          this.currentToolInfo = ''
-        } else {
-          this.startTypewriter(thinkingId, event.content, pairId, toolCalls, reasoningText)
-        }
+        this.replaceThinking(thinkingId, event.content, pairId, toolCalls, reasoningText)
       } else if (event.type === 'error') {
         replyReceived = true
-        this.startTypewriter(thinkingId, '❌ ' + event.error, pairId)
-      } else if (event.type === 'done') {
-        // Safety net: always reset running state so the UI can never get stuck
+        this.replaceThinking(thinkingId, '未完成 · ' + event.error, pairId, toolCalls, reasoningText)
         this.isRunning = false
         this.currentToolInfo = ''
+        this.stopping = false
+      } else if (event.type === 'done') {
+        this.isRunning = false
+        this.currentToolInfo = ''
+        this.stopping = false
         if (!replyReceived) {
-          const stuckIdx: number = this.messages.findIndex((m: DisplayMessage): boolean => m.id === thinkingId)
-          if (stuckIdx >= 0) {
-            const fallback: string = toolCalls.length > 0
-              ? '✅ 已执行 ' + toolCalls.length + ' 个工具，但未返回文字回复，请继续提问'
-              : '（未能获取到 AI 回复，请检查网络或 API 配置后重试）'
-            this.replaceThinking(thinkingId, fallback, pairId, toolCalls, reasoningText)
-          }
+          this.replaceThinking(thinkingId, '未收到最终答复，请查看工具记录。', pairId, toolCalls)
         }
-        if (isFirstMsg) { this.generateChatName(text) }
+
       }
       this.scrollToBottom()
-      })
+      }, options)
     } catch (e) {
       // Safety net: never leave the chat stuck in running state
       this.isRunning = false
       this.currentToolInfo = ''
-      this.startTypewriter(thinkingId, '❌ 出错了: ' + (e as Error).message, pairId)
+      this.replaceThinking(thinkingId, '未完成 · ' + (e as Error).message, pairId)
     }
 
-    await this.loadConversations()
+    this.isRunning = false
+    this.stopping = false
+    if (this.uiThrottleTimer >= 0) { clearTimeout(this.uiThrottleTimer); this.uiThrottleTimer = -1 }
+    this.finishApproval(false)
+    if (!this.destroyed) { await this.loadMessages(); await this.loadConversations() }
+  }
+
+  askToolApproval(request: ToolApprovalRequest): Promise<boolean> {
+    if (this.destroyed || this.stopping) { return Promise.resolve(false) }
+    return new Promise<boolean>((resolve: (allowed: boolean) => void): void => {
+      this.resolveApproval = resolve
+      this.pendingApproval = request
+    })
+  }
+
+  finishApproval(allowed: boolean): void {
+    const resolve: ((allowed: boolean) => void) | null = this.resolveApproval
+    this.resolveApproval = null
+    this.pendingApproval = null
+    if (resolve) { resolve(allowed) }
+  }
+
+  stopRun(): void {
+    this.stopping = true
+    this.runPhase = '取消模型请求；已开始的工具待返回'
+    agentCore.stop(this.chatId)
+    this.finishApproval(false)
   }
 
   replaceThinking(thinkingId: string, content: string, pairId: string, toolCalls?: ToolCallRecord[], reasoning?: string): void {
@@ -565,13 +648,12 @@ struct ChatPage {
     try {
       const cfg: ApiConfig = await configService.getApiConfig()
       cfg.apiKey = this.apiKey
+      cfg.baseUrl = normalizeModelEndpoint(this.apiUrl)
       const client: ApiClient = new ApiClient(cfg)
-      const modelsUrl: string = this.apiUrl.replace(/\/v1\/?$/, '') + '/v1/models'
+      const modelsUrl: string = cfg.baseUrl + '/models'
       this.modelList = await client.fetchModels(modelsUrl)
-      if (this.modelList.length === 0) {
-        this.modelList = ['deepseek-chat', 'deepseek-reasoner']
-      }
-    } catch (e) { this.modelList = ['deepseek-chat', 'deepseek-reasoner'] }
+      if (this.modelList.length === 0) { promptAction.showToast({ message: '未返回模型目录，请手动输入模型名' }) }
+    } catch (_e) { this.modelList = []; promptAction.showToast({ message: '无法获取模型目录，请检查通道' }) }
     this.fetchingModels = false
   }
 
@@ -676,6 +758,7 @@ struct ChatPage {
             .width(30).height(30)
             .backgroundColor(this.col().surfaceVariant).borderRadius(15)
             .margin({ left: 4, right: 6 })
+            .enabled(!this.isRunning)
             .onClick(() => { this.showChatMenu = !this.showChatMenu })
 
           Button('API')
@@ -684,13 +767,51 @@ struct ChatPage {
             .backgroundColor(this.col().surfaceVariant)
             .borderRadius($r('app.float.radius_sm'))
             .padding({ left: $r('app.float.spacing_sm'), right: $r('app.float.spacing_sm') })
-            .onClick(() => { this.showSettings = !this.showSettings })
+            .enabled(!this.isRunning)
+            .onClick(() => { router.pushUrl({ url: 'pages/ApiSettingsPage' }) })
         }
         .width('100%')
         .padding({ left: $r('app.float.spacing_md'), right: $r('app.float.spacing_sm'),
           top: $r('app.float.spacing_sm'), bottom: $r('app.float.spacing_sm') })
         .backgroundColor(this.col().glassNav).backdropBlur(10)
 
+        Row({ space: 8 }) {
+          Button(this.apiModel.length > 24 ? this.apiModel.substring(0, 24) + '…' : this.apiModel)
+            .fontSize(12).height(34).fontColor(this.col().textPrimary)
+            .backgroundColor(this.col().surfaceVariant)
+            .enabled(!this.isRunning)
+            .onClick(() => { router.pushUrl({ url: 'pages/ApiSettingsPage' }) })
+          Button(this.agentMode ? '◈ Agent' : '◎ 对话')
+            .fontSize(12).height(34).fontColor(this.col().accent)
+            .backgroundColor(this.col().badgeBg).enabled(!this.isRunning)
+            .onClick(() => { this.agentMode = !this.agentMode })
+          Button(this.knowledgeMode === 2 ? '向量资料' : this.knowledgeMode === 1 ? '本地资料' : '资料 关')
+            .fontSize(12).height(34).fontColor(this.col().textSecondary)
+            .backgroundColor(this.col().surfaceVariant).enabled(!this.isRunning)
+            .onClick(() => {
+              if (this.knowledgeMode === 0) {
+                this.knowledgeMode = 1
+                promptAction.showToast({ message: '本地匹配资料；选中的片段随下一次请求发送给模型。' })
+              } else if (this.knowledgeMode === 1) {
+                promptAction.showDialog({ title: '启用向量资料检索',
+                  message: '索引可能将记忆、知识库和根目录文本，以及你的查询发送给启动时配置的嵌入服务；命中的片段还会发送给聊天模型。确认启用？',
+                  buttons: [{ text: '关闭资料', color: this.col().textSecondary },
+                    { text: '启用向量', color: this.col().accent }] }).then(result => {
+                    this.knowledgeMode = result.index === 1 ? 2 : 0
+                  }).catch(() => {})
+              } else { this.knowledgeMode = 0 }
+            })
+        }.width('100%').padding({ left: 12, right: 12, bottom: 10 })
+        if (this.messages.length === 0) {
+          Column({ space: 8 }) {
+            Text('今天想做点什么？').fontSize(25).fontWeight(FontWeight.Bold)
+              .fontColor(this.col().textPrimary).width('100%')
+            Text('纯对话直接回答；Agent 模式下，敏感工具先由你确认。')
+              .fontSize(13).fontColor(this.col().textSecondary).width('100%')
+            Text('资料检索默认关闭；本地资料只发送命中片段；向量资料另行确认。')
+              .fontSize(11).fontColor(this.col().textTertiary).width('100%')
+          }.width('100%').padding(20)
+        }
         // Chat menu popup
         if (this.showChatMenu) {
           Column() {
@@ -914,6 +1035,19 @@ struct ChatPage {
           .backgroundColor(this.col().glassNav)
         }
 
+        if (this.isRunning) {
+          Row({ space: 8 }) {
+            LoadingProgress().width(18).height(18).color(this.col().accent)
+            Text((this.stopping ? '停止中' : '第 ' + this.round + ' 轮') + ' · ' + this.runPhase)
+              .fontSize(12).fontColor(this.col().textSecondary).layoutWeight(1)
+          }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 })
+        }
+        if (this.pendingApproval) {
+          ToolApprovalCard({ toolName: this.pendingApproval.name, input: this.pendingApproval.input,
+            description: this.pendingApproval.description, risk: this.pendingApproval.risk, onDecision: (allowed: boolean): void => {
+            this.finishApproval(allowed)
+          } }).margin({ left: 10, right: 10, bottom: 8 })
+        }
         // Input
         Row() {
           Button({ type: ButtonType.Circle }) {
@@ -937,15 +1071,16 @@ struct ChatPage {
             .onSubmit((): void => { this.sendMessage() })
 
           Button({ type: ButtonType.Circle }) {
-            Text('↑').fontSize(18).fontColor('#FFFFFF')
+            Text(this.isRunning ? '■' : '↑').fontSize(18).fontColor('#FFFFFF')
           }
           .width(44).height(44)
-          .backgroundColor(this.isRunning ? this.col().textTertiary : this.col().accent)
+          .backgroundColor(this.isRunning ? '#B45309' : this.col().accent)
           .margin({ left: 8 })
           .scale({ x: this.sendScale, y: this.sendScale })
-          .enabled(!this.isRunning)
+          .enabled(!this.stopping)
           .animation({ duration: 180, curve: Curve.EaseOut })
           .onClick(() => {
+            if (this.isRunning) { this.stopRun(); return }
             this.sendScale = 0.85
             setTimeout(() => { if (!this.destroyed) { this.sendScale = 1 } }, 150)
             this.sendMessage()

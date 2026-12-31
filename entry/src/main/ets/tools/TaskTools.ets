@@ -16,10 +16,14 @@ const SCHEMA_CANCEL: Record<string, Object> = JSON.parse('{"type":"object","prop
 async function taskCreate(input: Record<string, Object>): Promise<string> {
   const prompt: string = (input['prompt'] as string) || ''
   if (prompt.length === 0) {
-    return 'Error: prompt is required'
+    throw new Error('Error: prompt is required')
   }
   const st: string = (input['schedule_type'] as string) || 'once'
   const intervalMin: number = parseInt(String(input['interval_minutes'] === undefined ? '60' : input['interval_minutes'])) || 60
+  if (st !== 'once' && st !== 'interval') { throw new Error('无效调度类型') }
+  if (st === 'interval' && (!Number.isInteger(intervalMin) || intervalMin < 1 || intervalMin > 525600)) {
+    throw new Error('间隔必须为 1 至 525600 分钟')
+  }
   const now: string = new Date().toISOString()
   let nextRun: string
   let scheduleValue: string = 'now'
@@ -46,11 +50,11 @@ async function taskCreate(input: Record<string, Object>): Promise<string> {
     await dbService.createTask(task)
     Logger.info('TaskTools', 'created task ' + task.id + ' type=' + st)
     if (st === 'interval') {
-      return '已创建周期任务: ' + prompt + '（每 ' + intervalMin + ' 分钟执行一次）'
+      return '已创建周期任务: ' + prompt + '（每 ' + intervalMin + ' 分钟检查一次；应用运行时有效）'
     }
-    return '已创建一次性任务: ' + prompt + '（将在 1 分钟内执行）'
+    return '已创建一次性任务: ' + prompt + '（应用运行时轮询；敏感工具需要前台授权）'
   } catch (e) {
-    return '创建任务失败: ' + (e as Error).message
+    throw new Error('创建任务失败: ' + (e as Error).message)
   }
 }
 
@@ -70,37 +74,35 @@ async function taskList(_input: Record<string, Object>): Promise<string> {
     for (let j: number = 0; j < active.length; j++) {
       const t: ScheduledTask = active[j]
       const type: string = t.scheduleType === 'interval' ? '每 ' + t.scheduleValue + ' 分钟' : '一次性'
-      out += '  ' + (j + 1) + '. [' + t.id.substring(0, 8) + '] ' + t.prompt + '（' + type + '）\n'
+      out += '  ' + (j + 1) + '. [' + t.id + '] ' + t.prompt + '（' + type + '）\n'
     }
     return out
   } catch (e) {
-    return '查询任务失败: ' + (e as Error).message
+    throw new Error('查询任务失败: ' + (e as Error).message)
   }
 }
 
 async function taskCancel(input: Record<string, Object>): Promise<string> {
   const taskId: string = ((input['task_id'] as string) || '').trim()
   if (taskId.length === 0) {
-    return 'Error: task_id is required'
+    throw new Error('Error: task_id is required')
   }
   try {
     const tasks: ScheduledTask[] = await dbService.getAllTasks()
-    for (let i: number = 0; i < tasks.length; i++) {
-      if (tasks[i].id === taskId || tasks[i].id.startsWith(taskId)) {
-        await dbService.deleteTask(tasks[i].id)
-        return '已取消定时任务: ' + tasks[i].prompt
-      }
-    }
-    return '未找到任务: ' + taskId
+    const exact: ScheduledTask | undefined = tasks.find((t: ScheduledTask): boolean => t.id === taskId)
+    const matches: ScheduledTask[] = exact ? [exact] : tasks.filter((t: ScheduledTask): boolean => t.id.startsWith(taskId))
+    if (matches.length !== 1) { throw new Error('任务 ID 不存在或不唯一，请使用完整 ID') }
+    await dbService.updateTaskStatus(matches[0].id, 'cancelled')
+    return '已取消定时任务: ' + matches[0].prompt
   } catch (e) {
-    return '取消任务失败: ' + (e as Error).message
+    throw new Error('取消任务失败: ' + (e as Error).message)
   }
 }
 
 export function registerTaskTools(registry: ToolRegistry): void {
   registry.registerTool(
     'task_create',
-    'Create a scheduled AI task. Use when the user wants something done repeatedly (every X minutes, e.g. 每30分钟提醒我喝水) or once in the background. The task runs through the AI agent automatically.',
+    'Create a scheduled AI task while the app is active. The task can ask the configured model; nonlocal tools require foreground approval, failures pause the schedule. For a reliable reminder use create_reminder instead.',
     SCHEMA_CREATE,
     taskCreate,
     '定时任务'

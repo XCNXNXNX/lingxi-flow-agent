@@ -40,16 +40,17 @@ async function fetchWeather(city: string): Promise<WeatherData> {
     req.destroy()
     Logger.warn('WeatherTools', 'fetch failed: ' + (e as Error).message)
   }
-  return { city: city, temp: '?', weather: '未知', humidity: '?', wind: '?' }
+  throw new Error('天气服务不可用，未获取实时数据')
 }
 
 export function registerWeatherTools(registry: ToolRegistry): void {
   registry.registerTool(
     'get_weather',
-    'Get current weather for a city. If no city specified, returns local weather.',
+    'Get current weather for a city. Specify a city; do not infer user location.',
     SCHEMA_WEATHER,
     async (input: Record<string, Object>): Promise<string> => {
-      const city: string = input['city'] as string || 'Beijing'
+      const city: string = input['city'] as string || ''
+      if (!city.trim()) { throw new Error('请指定城市') }
       const w: WeatherData = await fetchWeather(city)
       return w.city + ' 天气:\n  温度: ' + w.temp + '°C\n  天气: ' + w.weather +
         '\n  湿度: ' + w.humidity + '%\n  风力: ' + w.wind

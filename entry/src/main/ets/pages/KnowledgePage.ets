@@ -1,6 +1,6 @@
 // KnowledgePage - RAG knowledge base management
 // Shows indexed sources, index mode/status, rebuild & delete controls
-import { router } from '@kit.ArkUI'
+import { router, promptAction } from '@kit.ArkUI'
 import { fileIo } from '@kit.CoreFileKit'
 import { ragService, SourceFileInfo } from '../engine/RagService'
 import { ThemeStyle, ThemeColors, getThemeColors } from '../utils/ThemeService'
@@ -37,6 +37,11 @@ struct KnowledgePage {
   }
 
   async rebuild(): Promise<void> {
+    const result = await promptAction.showDialog({ title: '重建资料索引',
+      message: '如果启动时配置了嵌入 Key，记忆、知识库及根目录文本将发送给嵌入服务。未配置时仅使用本地关键词索引。',
+      buttons: [{ text: '取消', color: this.col().textSecondary },
+        { text: '确认重建', color: this.col().accent }] })
+    if (result.index !== 1) { return }
     this.isBuilding = true
     this.mode = '索引构建中...'
     await ragService.forceRebuild()
