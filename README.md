@@ -10,11 +10,11 @@
 ![License](https://img.shields.io/badge/license-MIT-yellow)
 ![HarmonyOS](https://img.shields.io/badge/HarmonyOS-NEXT-5369D4)
 ![ArkTS](https://img.shields.io/badge/language-ArkTS-5369D4)
-![Stage](https://img.shields.io/badge/2.0-release%20candidate-orange)
+![Stage](https://img.shields.io/badge/2.0-experimental%20source-orange)
 
 </div>
 
-> 2.0 是基于原参赛作品的原生项目重构，**目前为源码发布候选**。核心回归测试和源文件检查通过；尚未在 DevEco Studio API 24 SDK 上编译、签名或在手机上验证，不能将其视为已验证安装包。
+> 2.0 是基于原参赛作品的原生项目重构，现作为 **实验性源码发行版** 发布。[GitHub Releases](https://github.com/XCNXNXNX/lingxi-flow-agent/releases) 提供源码归档。29 项核心回归测试和源文件检查通过；尚未在 DevEco Studio API 24 SDK 上编译、签名或验证手机兼容性，因此 2.0 不提供已验证的 HAP。1.0 历史发行版仍保留。
 
 ## 2.0 的工作方式
 
@@ -44,7 +44,7 @@ node --test tests/*.test.mjs
 
 测试载入实际 `.ets` 的 AgentCore、RunControl、ToolRegistry 和 ApiClient，使用模拟系统接口和模型响应。验证成功/拒绝/停止/重复调用/断流/权限/持久化等场景。**不是 ArkTS 编译或手机实测。**
 
-### 2. 原生 HAP 候选构建
+### 2. 自行尝试原生 HAP 构建
 
 - DevEco Studio（安装 HarmonyOS API 24 SDK；原工程目标 6.1.1(24)，兼容 5.0.0(12)）。
 - 在 IDE 打开根目录并同步 ohpm 依赖。

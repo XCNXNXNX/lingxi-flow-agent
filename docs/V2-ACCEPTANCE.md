@@ -15,9 +15,9 @@
 | 数据 | 默认不查资料、主动启用、工具结果存档、会话独占 |
 | 工程 | 页面声明及路由、包名与版本、非 UI 文件 TS 解析、唯一工具执行边界 |
 
-## 待 DevEco Studio + 真机验收（必须通过方可正式发布）
+## 待 DevEco Studio + 真机验收（用于未来可安装 HAP 发行）
 
-本候选没有 DevEco Studio / HarmonyOS API 24 SDK 或签名证书；无法完成 ArkTS 类型检查、ArkUI 渲染、HAP 构建及真机联调。不要将 Node 测试当成设备兼容性。
+2.0 按实验性源码发行版交付，不把设备验收作为源码发布前置条件。当前环境尚未完成 DevEco Studio / HarmonyOS API 24 SDK 原生编译、ArkTS 类型检查、ArkUI 渲染、HAP 构建签名及真机联调。不要将 Node 测试当成设备兼容性。
 
 1. **编译**：同步 ohpm，执行 build-hap 或 IDE Build HAP，解决任何 SDK 编译错误。
 2. **导航**：冷启动，检查 360/412vp 手机与平板布局、主题切换、最近会话搜索、回到首页、分屏。
