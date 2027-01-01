@@ -1,126 +1,109 @@
 <div align="center">
+<img src="docs/screenshots/icon.png" width="96" alt="灵犀流序">
 
-<img src="docs/screenshots/icon.png" width="120" alt="灵犀流序 Logo">
+# 灵犀流序 · Lingxi Flow 2.0
 
-# 🦞 灵犀流序（Lingxi Flow）
+**原生 HarmonyOS 随身 Agent 工作台**
 
-**运行在 HarmonyOS NEXT 上的 AI 智能体（Agent）个人助理**
+用自然语言对话，让 AI 调用工具，把每一项操作的参数、授权、执行与结果交还给你。
 
-用一句话描述需求，AI 自主规划、调用系统工具，一步步帮你完成任务。
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![HarmonyOS](https://img.shields.io/badge/HarmonyOS-NEXT-0078D7)
-![Language](https://img.shields.io/badge/Language-ArkTS-ff69b4)
-![API](https://img.shields.io/badge/API-12+-green)
-
-*2026 中国高校计算机大赛 · 人工智能创意赛（鸿蒙赛道）参赛作品*
+![License](https://img.shields.io/badge/license-MIT-yellow)
+![HarmonyOS](https://img.shields.io/badge/HarmonyOS-NEXT-5369D4)
+![ArkTS](https://img.shields.io/badge/language-ArkTS-5369D4)
+![Stage](https://img.shields.io/badge/2.0-experimental%20source-orange)
 
 </div>
 
----
+> 2.0 是基于原参赛作品的原生项目重构，现作为 **实验性源码发行版** 发布。[GitHub Releases](https://github.com/XCNXNXNX/lingxi-flow-agent/releases) 提供源码归档。29 项核心回归测试和源文件检查通过；尚未在 DevEco Studio API 24 SDK 上编译、签名或验证手机兼容性，因此 2.0 不提供已验证的 HAP。1.0 历史发行版仍保留。
 
-## 📱 预览
+## 2.0 的工作方式
 
-| 灵犀主页 | 龙虾主题 | AI 对话 |
-| --- | --- | --- |
-| <img src="docs/screenshots/主页.png" width="220"> | <img src="docs/screenshots/龙虾主题主页.png" width="220"> | <img src="docs/screenshots/screen-chat.png" width="220"> |
+| 模块 | 能力 |
+| --- | --- |
+| 工作台 | 最近会话、搜索、模型通道状态、一键创建会话、快速进入文件、知识库和任务 |
+| 模型通道 | 多服务商配置、OpenAI 兼容 API、读取模型目录、测试最小聊天请求、下一次发送切换生效 |
+| Agent / 对话 | 直接问答与工具模式可切换，按轮次显示真实运行状态，可取消模型请求 |
+| 工具确认 | 读取私有数据、网络调用、文件写入、提醒、日历与 MCP 执行前查看完整参数并逐次授权 |
+| 任务记录 | 按实际工具结果记录步骤；历史详情、关联会话、计划任务日志、暂停/恢复/取消 |
+| 知识库 | 默认关闭资料访问；本地匹配或显式确认向量模式；不再启动即上传文本建索引 |
+| 继承能力 | 原有文件沙盒、系统提醒、日历、记忆、JSON 技能包、MCP、语音和可选跨设备协同 |
 
-| 任务与提醒 | 文件管理 | 知识库 |
-| --- | --- | --- |
-| <img src="docs/screenshots/screen-tasks.png" width="220"> | <img src="docs/screenshots/screen-file.png" width="220"> | <img src="docs/screenshots/screen-knowledge.png" width="220"> |
+### 设计取向
 
-| API 服务 | 设置 | 更多能力 |
-| --- | --- | --- |
-| <img src="docs/screenshots/API设置.png" width="220"> | <img src="docs/screenshots/设置页.png" width="220"> | <img src="docs/screenshots/screen-more.png" width="220"> |
+借鉴 [DSH Go](https://github.com/ccch1mneyyy/dsh-Go) 的移动端工作台、模型通道、显式审批与任务可见性思路；**灵犀仍然是独立 ArkTS 应用**，不捆绑 DSH 的 Linux 运行时或 SSH 远程终端，也未复制其 AGPL 代码、界面素材或品牌。旧项目的 MIT 许可、包名、数据库与主题偏好均保留。
 
----
+## 构建与测试
 
-## ✨ 核心功能
+### 1. 核心回归（不需要付费模型）
 
-- **💬 AI 对话**：接入 DeepSeek / OpenAI / 通义千问 / Kimi / 智谱 GLM 等主流大模型，支持工具调用（Function Calling）
-- **🛠 任务编排**：AI 自动规划多步骤任务——"查杭州天气 → 写入今日简报 → 提醒我喝水"一步到位
-- **📁 文件管理**：创建 / 读写 / 搜索 / 整理沙盒文件，输出带 `[目录]/[文件]` 标识
-- **⏰ 定时提醒**：系统级倒计时提醒（ReminderAgentKit），到点必达；支持周期任务
-- **📅 日历日程**：创建 / 查询系统日历，自动提前 10 分钟提醒
-- **🗂 技能包系统**：JSON 技能包可导入 / 导出 / 启停 —— 用户自由增删 AI 能力（OpenClaw 式生态）
-- **📚 知识库问答**：RAG 检索（BGE-M3 向量嵌入 + 关键词兜底），基于你的资料回答
-- **🔍 网页搜索**：内置联网搜索，AI 获取最新信息
-- **🎙 语音交互**：语音输入 + 回复朗读
-- **📱 多设备协同**：同一华为账号设备间同步任务与提醒
-- **🎨 主题系统**：深色龙虾 / 浅色灵犀双主题
+需要 Node.js 24+。在源码根目录：
 
-## 🚀 构建运行
-
-### 环境要求
-
-- DevEco Studio 5.0+（HarmonyOS NEXT）
-- SDK：API 12（compatibleSdkVersion 5.0.0(12)）
-- 真机 / 模拟器：HarmonyOS 5.0 及以上
-
-### 步骤
-
-```bash
-# 1. 克隆仓库
-git clone https://github.com/XCNXNXNX/lingxi-flow-agent.git
-
-# 2. 用 DevEco Studio 打开项目，等待依赖同步（ohpm）
-
-# 3. 配置签名（真机安装/上架需要）
-#    build-profile.json5 中的签名 material 已替换为占位符，
-#    请按华为开发者文档生成自己的 .p12/.cer/.p7b 后填入：
-#    https://developer.huawei.com/consumer/cn/doc/app/agc-help-devvo-0000001050445824
-
-# 4. 构建
-hvigorw assembleHap --mode module -p product=default --no-daemon
+```sh
+node --test tests/*.test.mjs
 ```
 
-> 📦 也可以直接下载 [Releases](https://github.com/XCNXNXNX/lingxi-flow-agent/releases) 中的签名安装包体验。
+测试载入实际 `.ets` 的 AgentCore、RunControl、ToolRegistry 和 ApiClient，使用模拟系统接口和模型响应。验证成功/拒绝/停止/重复调用/断流/权限/持久化等场景。**不是 ArkTS 编译或手机实测。**
 
-### 使用 AI 功能
+### 2. 自行尝试原生 HAP 构建
 
-1. 打开应用 → 设置 → API 服务
-2. 选择服务商预设（DeepSeek / 通义千问 / Kimi / 智谱 GLM…），填入你的 API Key
-3. 返回对话页即可使用全部功能
+- DevEco Studio（安装 HarmonyOS API 24 SDK；原工程目标 6.1.1(24)，兼容 5.0.0(12)）。
+- 在 IDE 打开根目录并同步 ohpm 依赖。
+- 默认无签名配置，不要求提供仓库中的占位密码。构建：
 
-> 提示：应用默认**非流式**响应（秒级完成，规避部分网络环境对 SSE 的缓冲问题）；可在 API 设置开启流式打字效果。
+  ```sh
+  hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+  ```
 
-## 🧠 架构
+- 要安装到真机，在 IDE 的 Project Structure → Signing Configs 中配置**自己的**调试/发布证书与 Profile。若要覆盖旧版，需使用相同包名、应用签名及可接受的更高版本号。请先备份重要数据。
+- 参考 [官方命令行构建](https://developer.huawei.com/consumer/en/doc/doccenter-deveco-studio/ide-command-line-building-app/) 与 [构建配置](https://developer.huawei.com/consumer/en/doc/doccenter-deveco-studio/ide-hvigor-build-profile-app/)。
+
+### 3. 初次体验
+
+1. 工作台 → 模型通道 → 选服务商、填自己的 Key、模型与 HTTPS Base URL。
+2. 点击「测试聊天连接」验证（仅发送短测试消息，可能消耗少量额度）；若服务支持，可读取模型目录。
+3. 新建会话，选择纯对话或 Agent。示例：`查一下现在的时间，然后将时间写入 today.txt`。
+4. 检查工具名称、风险及参数，点击允许或拒绝。结束后展开工具记录。
+5. 任务页 → 记录，可核对历史会话与计划日志。停止不等于撤销已经开始的操作。
+
+## 工程结构
 
 ```
 entry/src/main/ets/
+├── pages/                    # ArkUI 原生工作台、会话、模型通道、任务记录
+├── components/ToolApprovalCard.ets
 ├── engine/
-│   ├── AgentCore.ets        # ReAct 循环：思考-调用-观察（含 eager 工具并行、失败熔断）
-│   ├── ToolRegistry.ets     # 工具注册表：分组、启停、动态提示词
-│   ├── DatabaseService.ets  # SQLite 持久化（对话/记忆/任务/知识库）
-│   ├── RagService.ets       # 知识库：BGE-M3 向量检索 + 关键词兜底
-│   └── TaskScheduler.ets    # 定时任务调度
-├── tools/                   # 8 组 25+ 工具（文件/提醒/日历/天气/搜索/记忆/任务）
+│   ├── RunControl.ets        # 独立执行边界：授权、预算、去重与取消
+│   ├── AgentCore.ets         # ReAct 串行工具调度、会话检查点
+│   ├── ToolRegistry.ets      # 参数校验、工具启停
+│   ├── DatabaseService.ets   # SQLite 会话/计划任务/日志
+│   ├── RagService.ets        # 本地关键词与可选向量资料检索
+│   └── TaskScheduler.ets     # 应用运行期间轮询，失败自动暂停
 ├── services/
-│   ├── ApiClient.ets        # OpenAI 兼容 HTTP 客户端（流式+非流式+自动降级）
-│   ├── ConfigService.ets    # API 库：多配置切换 + 服务商预设
-│   ├── SkillPackService.ets # JSON 技能包系统（按需注入触发词匹配）
-│   ├── McpClient.ets        # MCP 远程工具
-│   ├── VoiceService.ets     # 语音识别/合成
-│   └── DistributedService.ets # 跨设备协同
-└── pages/                   # 对话/设置/API/文件/知识库/设备 页面
+│   ├── ApiClient.ets         # HTTP / SSE、取消和明确错误
+│   ├── EndpointPolicy.ets   # HTTPS / 本地回环策略
+│   └── ...                   # 配置、MCP、语音、分布式、技能包
+└── tools/                    # 原有系统与文件工具
+tests/                        # 真实业务源码 + 模拟平台回归
+scripts/                      # 本地验证与构建入口
 ```
 
-### 设计亮点
+## 数据与边界
 
-- **eager tool calling**：流式解析中工具参数一闭合立即执行，与 LLM 输出并行（端到端提速 ~50%）
-- **动态系统提示词**：工具清单按启用状态生成；技能包按触发词**按需注入**（请求体瘦身 3 倍）
-- **提醒准点**：`create_reminder(datetime)` 绝对时间参数，工具执行时刻换算延迟，慢网络也准时
-- **自适应降级**：流式 30s 无首字节自动切非流式；排队超时自动去掉 thinking 参数重试
-- **沙盒安全**：技能包仅声明式（无任意代码执行），用户可放心导入
+- 对话和工具结果存于应用本地数据库；模型请求会发送会话上下文给所选服务商。
+- API Key 沿用现有应用私有 Preferences；本版本**未完成系统硬件密钥库迁移**。不在新日志中打印 Key，不在仓库提交签名或真实 Key。
+- 私人读取、联网、写入与远程 MCP 均需本次确认，未知工具默认要求确认；纯对话不下发工具。历史记录不会自动重放工具。
+- 停止会尝试取消模型 HTTP；已进入系统工具的操作可能无法中断，需核对执行结果。服务商也可能已计费。
+- 计划任务在前台运行时轮询，错误暂停，后台不自动授权敏感工具。系统级提醒与计划任务不同，降级的应用内提醒不能保证关掉应用后触发。
+- 资料检索默认关闭；本地模式向模型发送命中片段，向量模式可能还向嵌入服务发送源文件文本及查询。跨设备任务进度共享默认关闭。
+- 不提供 Root、无障碍接管、任意 Shell 或 SSH；不是 DSH Go 的运行时替代品。
 
-## 📄 文档
+## 文档
 
-- [PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) - 项目总览与版本记录
-- [软件说明.md](docs/软件说明.md) - 功能使用说明
-- [开发经验记录.md](docs/开发经验记录.md) - 开发踩坑记录（模拟器 SSE 缓冲等）
+- [2.0 设计 · 发布说明](docs/V2-DESIGN.md)
+- [2.0 验收清单与测试边界](docs/V2-ACCEPTANCE.md)
+- [原版 README 与历史实机截图](docs/v1-README.md)
+- [原版项目总览](docs/PROJECT_OVERVIEW.md)
 
-## 📜 License
+MIT © 2026 Lingxi Flow Team
 
-[MIT](LICENSE) © 2026 Lingxi Flow Team
-
-> 本项目为个人参赛作品，与任何公司/组织无关。AI 回复由大模型生成，仅供参考。
+项目由原个人参赛作品演进。旧版本与提交历史保留。

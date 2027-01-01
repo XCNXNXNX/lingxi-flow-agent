@@ -1,24 +1,9 @@
 {
   "app": {
-    "signingConfigs": [
-      {
-        "name": "release",
-        "type": "HarmonyOS",
-        "material": {
-          "storeFile": "请填入你的签名文件路径(如 /path/to/lingxi-release.p12)",
-          "storePassword": "请填入你的签名store密码",
-          "keyAlias": "lingxi-release",
-          "keyPassword": "请填入你的签名key密码",
-          "signAlg": "SHA256withECDSA",
-          "profile": "请填入你的Profile文件路径",
-          "certpath": "请填入你的证书文件路径"
-        }
-      }
-    ],
+    "signingConfigs": [],
     "products": [
       {
         "name": "default",
-        "signingConfig": "release",
         "targetSdkVersion": "6.1.1(24)",
         "compatibleSdkVersion": "5.0.0(12)",
         "runtimeOS": "HarmonyOS",

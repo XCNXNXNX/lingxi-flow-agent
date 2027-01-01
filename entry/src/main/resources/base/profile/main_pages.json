@@ -7,6 +7,7 @@
     "pages/SettingsPage",
     "pages/ApiSettingsPage",
     "pages/KnowledgePage",
-    "pages/DevicePage"
+    "pages/DevicePage",
+    "pages/TaskHistoryPage"
   ]
 }

@@ -107,9 +107,9 @@ export class RagService {
   }
 
   // Force an index rebuild on next retrieval
-  forceRebuild(): void {
+  async forceRebuild(): Promise<void> {
     this.dirty = true
-    this.buildIndexIfNeeded()
+    await this.buildIndexIfNeeded()
   }
 
   // --- Info for the knowledge base management page ---
@@ -257,6 +257,21 @@ export class RagService {
   }
 
   // --- Retrieval ---
+
+  async retrieveLocal(query: string, topK: number = DEFAULT_TOP_K): Promise<string[]> {
+    if (!query.trim()) { return [] }
+    const docs: string[] = this.collectChunks()
+    const scored: ScoredChunk[] = []
+    for (let i: number = 0; i < docs.length; i++) {
+      scored.push({ text: docs[i], score: this.keywordScore(query, docs[i]) })
+    }
+    scored.sort((a: ScoredChunk, b: ScoredChunk): number => b.score - a.score)
+    const matches: string[] = []
+    for (let i: number = 0; i < scored.length && i < topK; i++) {
+      if (scored[i].score > 0.01) { matches.push(scored[i].text) }
+    }
+    return matches
+  }
 
   async retrieve(query: string, topK?: number): Promise<string[]> {
     const k: number = topK !== undefined ? topK : DEFAULT_TOP_K

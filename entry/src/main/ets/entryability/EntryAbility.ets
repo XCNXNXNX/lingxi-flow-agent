@@ -12,6 +12,8 @@ import { ThemeService, ThemeStyle } from '../utils/ThemeService'
 const DOMAIN: number = 0x0000
 
 export default class EntryAbility extends UIAbility {
+  private ready: boolean = false
+  private active: boolean = false
   async onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): Promise<void> {
     try {
       await configService.init(this.context)
@@ -19,10 +21,11 @@ export default class EntryAbility extends UIAbility {
       await ThemeService.init()
       const filesDir: string = this.context.filesDir
       await ragService.init(this.context, filesDir)
-      ragService.buildIndexIfNeeded()
       await distributedService.init(this.context)
       await agentCore.init(this.context, filesDir)
-      taskScheduler.start()
+      this.ready = true
+      AppStorage.setOrCreate<boolean>('lingxiReady', true)
+      if (this.active) { taskScheduler.start() }
       hilog.info(DOMAIN, 'EntryAbility', 'Services initialized')
     } catch (e) {
       hilog.error(DOMAIN, 'EntryAbility', 'Init failed: %{public}s', JSON.stringify(e))
@@ -31,6 +34,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     taskScheduler.stop()
+    agentCore.stopAll()
     hilog.info(DOMAIN, 'EntryAbility', 'Ability onDestroy')
   }
 
@@ -39,7 +43,7 @@ export default class EntryAbility extends UIAbility {
     try {
       const mainWindow: window.Window = windowStage.getMainWindowSync()
       const style: ThemeStyle = ThemeService.getStyle()
-      const bgColor: string = style === 'lobster' ? '#0e1015' : '#F8F9FE'
+      const bgColor: string = style === 'lobster' ? '#11151C' : '#F5F6FA'
       mainWindow.setWindowBackgroundColor(bgColor)
     } catch (e) {
       hilog.error(DOMAIN, 'EntryAbility', 'setWindowBackgroundColor failed: %{public}s', JSON.stringify(e))
@@ -58,10 +62,15 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    this.active = true
+    if (this.ready) { taskScheduler.start() }
     hilog.info(DOMAIN, 'EntryAbility', 'Ability onForeground')
   }
 
   onBackground(): void {
+    this.active = false
+    taskScheduler.stop()
+    agentCore.stopAll()
     hilog.info(DOMAIN, 'EntryAbility', 'Ability onBackground')
   }
 }

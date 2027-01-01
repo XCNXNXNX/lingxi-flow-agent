@@ -9,6 +9,7 @@ const SCHEDULER_POLL_INTERVAL: number = 60000
 
 export class TaskScheduler {
   private running: boolean = false
+  private polling: boolean = false
   private timerId: number = -1
 
   start(): void {
@@ -30,10 +31,8 @@ export class TaskScheduler {
   }
 
   private async poll(): Promise<void> {
-    if (!this.running) {
-      return
-    }
-
+    if (!this.running || this.polling) { return }
+    this.polling = true
     try {
       const dueTasks: ScheduledTask[] = await dbService.getDueTasks()
       if (dueTasks.length > 0) {
@@ -41,12 +40,15 @@ export class TaskScheduler {
       }
 
       for (let i: number = 0; i < dueTasks.length; i++) {
-        await this.runTask(dueTasks[i])
+        if (!this.running) { break }
+        const current: ScheduledTask | null = await dbService.getTaskById(dueTasks[i].id)
+        if (current && current.status === 'active') { await this.runTask(current) }
       }
     } catch (e) {
       Logger.error('TaskScheduler', 'poll error: ' + (e as Error).message)
     }
 
+    this.polling = false
     if (this.running) {
       this.timerId = setTimeout((): void => {
         this.poll()
@@ -65,6 +67,8 @@ export class TaskScheduler {
       await agentCore.runAgent(task.prompt, task.chatId, (event): void => {
         if (event.type === 'text') {
           result = event.content
+        } else if (event.type === 'done' && event.outcome !== 'complete') {
+          error = '任务未全部完成（后台敏感操作必须由用户确认）'
         } else if (event.type === 'error') {
           error = event.error
         }
@@ -88,7 +92,11 @@ export class TaskScheduler {
     const nextRun: string | null = this.computeNextRun(task.scheduleType, task.scheduleValue)
     const resultStr: string = result !== null ? result : ''
     const resultSummary: string = error ? 'Error: ' + error : (resultStr ? resultStr.substring(0, 200) : 'Completed')
-    await dbService.updateTaskAfterRun(task.id, nextRun, resultSummary)
+    if (error) {
+      await dbService.pauseFailedTask(task.id, resultSummary)
+    } else {
+      await dbService.updateTaskAfterRun(task.id, nextRun, resultSummary)
+    }
 
     Logger.info('TaskScheduler', 'task ' + task.id + ' completed in ' + durationMs + 'ms')
   }
